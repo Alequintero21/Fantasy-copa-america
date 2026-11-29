@@ -1,5 +1,9 @@
 import { finalizeMatchday } from "../fantasy-logic";
-import { getLeagueState, saveLeagueState } from "../server/league-repo";
+import {
+  getLeagueState,
+  mutateLeagueState,
+  sanitizeLeagueForClient,
+} from "../server/league-repo";
 import type { LeagueState, LiveMode, SyncMeta } from "../../types/fantasy";
 import { ApiFootballProvider } from "./api-football";
 import {
@@ -68,7 +72,7 @@ export function broadcastLeagueSnapshot(
     coordinator.meta = { ...coordinator.meta, ...metaOverride };
   }
   const payload = JSON.stringify({
-    league,
+    league: sanitizeLeagueForClient(league),
     meta: getSyncMeta(league.liveMode),
   });
   const sseFrame = `event: update\ndata: ${payload}\n\n`;
@@ -95,34 +99,49 @@ function ensureApiPollingIfNeeded(): void {
   coordinator.apiPollTimer = setInterval(async () => {
     try {
       const league = await getLeagueState();
-      if (league.liveMode !== "api-football") return;
-      const hasLiveFixtures = league.fixtures.some((f) => f.status === "en_vivo");
-      if (!hasLiveFixtures) return;
-      await runApiFootballSync();
+      if (league.liveMode !== "api-football" || league.tournamentCompleted) {
+        return;
+      }
+      const hasPendingFixtures = league.fixtures.some(
+        (f) => f.status !== "finalizado",
+      );
+      if (!hasPendingFixtures) return;
+      await runApiFootballSync(false);
     } catch {
       // Silenciar fallo transitorio en polling de fondo
     }
   }, 60_000);
 }
 
-export async function runApiFootballSync(): Promise<{
+export async function runApiFootballSync(forceRefresh = true): Promise<{
   league: LeagueState;
   meta: SyncMeta;
 }> {
-  const current = await getLeagueState();
-  const result = await apiProvider.syncMatchday(current);
-  const nextLeague: LeagueState = {
-    ...current,
-    fixtures: result.fixtures,
-    updatedAt: new Date().toISOString(),
-  };
-  await saveLeagueState(nextLeague);
-  coordinator.meta = {
-    ...result.meta,
-    replayRunning: coordinator.replayTimer !== null,
-  };
+  const { league: nextLeague, result } = await mutateLeagueState<SyncMeta>(
+    async (current) => {
+      const syncRes = await apiProvider.syncMatchday(current, { forceRefresh });
+      return {
+        league: {
+          ...current,
+          fixtures: syncRes.fixtures,
+          updatedAt: new Date().toISOString(),
+        },
+        result: syncRes.meta,
+      };
+    },
+  );
+
+  if (result) {
+    coordinator.meta = {
+      ...result,
+      replayRunning: coordinator.replayTimer !== null,
+    };
+  }
   broadcastLeagueSnapshot(nextLeague);
-  return { league: nextLeague, meta: getSyncMeta(nextLeague.liveMode) };
+  return {
+    league: sanitizeLeagueForClient(nextLeague),
+    meta: getSyncMeta(nextLeague.liveMode),
+  };
 }
 
 export async function startReplayLoop(): Promise<{
@@ -130,33 +149,56 @@ export async function startReplayLoop(): Promise<{
   meta: SyncMeta;
 }> {
   stopReplayTimer();
-  const ticked = tickReplayLeague(await getLeagueState());
-  const saved = await saveLeagueState({ ...ticked, liveMode: "replay" });
+  const { league: saved } = await mutateLeagueState((current) => ({
+    league: {
+      ...tickReplayLeague(current),
+      liveMode: "replay",
+    },
+  }));
 
   coordinator.replayTimer = setInterval(async () => {
     try {
-      const latest = await getLeagueState();
-      if (latest.liveMode !== "replay") {
+      let stoppedByCondition = false;
+      const { league: persisted, result } = await mutateLeagueState<{
+        stopReason?: string;
+      }>((latest) => {
+        if (latest.liveMode !== "replay" || latest.tournamentCompleted) {
+          stoppedByCondition = true;
+          return { league: latest, save: false };
+        }
+
+        const slotFixtures = latest.fixtures.filter(
+          (f) => f.daySlot === latest.currentDaySlot,
+        );
+        const allSlotDone = slotFixtures.every(
+          (f) => f.status === "finalizado",
+        );
+        if (allSlotDone) {
+          stoppedByCondition = true;
+          return {
+            league: latest,
+            save: false,
+            result: {
+              stopReason: `Día ${latest.currentDaySlot} finalizado. Puedes cambiar capitán/suplentes antes de abrir el siguiente día.`,
+            },
+          };
+        }
+
+        return { league: tickReplayLeague(latest) };
+      });
+
+      if (stoppedByCondition) {
         stopReplayTimer();
+        if (result?.stopReason) {
+          broadcastLeagueSnapshot(persisted, {
+            replayRunning: false,
+            lastSyncedAt: new Date().toISOString(),
+            message: result.stopReason,
+          });
+        }
         return;
       }
 
-      const slotFixtures = latest.fixtures.filter(
-        (f) => f.daySlot === latest.currentDaySlot,
-      );
-      const allSlotDone = slotFixtures.every((f) => f.status === "finalizado");
-      if (allSlotDone) {
-        stopReplayTimer();
-        broadcastLeagueSnapshot(latest, {
-          replayRunning: false,
-          lastSyncedAt: new Date().toISOString(),
-          message: `Día ${latest.currentDaySlot} finalizado. Puedes cambiar capitán/suplentes antes de abrir el siguiente día.`,
-        });
-        return;
-      }
-
-      const next = tickReplayLeague(latest);
-      const persisted = await saveLeagueState(next);
       broadcastLeagueSnapshot(persisted, {
         mode: "replay",
         replayRunning: true,
@@ -175,7 +217,10 @@ export async function startReplayLoop(): Promise<{
     message: `Replay iniciado · Día ${saved.currentDaySlot}`,
   });
 
-  return { league: saved, meta: getSyncMeta("replay") };
+  return {
+    league: sanitizeLeagueForClient(saved),
+    meta: getSyncMeta("replay"),
+  };
 }
 
 export async function handleLiveAction(
@@ -190,13 +235,13 @@ export async function handleLiveAction(
     | "finalize_matchday",
   mode?: LiveMode,
 ): Promise<{ league: LeagueState; meta: SyncMeta }> {
-  const current = await getLeagueState();
-
   if (action === "set_mode" && mode) {
     if (mode !== "replay") {
       stopReplayTimer();
     }
-    const updated = await saveLeagueState({ ...current, liveMode: mode });
+    const { league: updated } = await mutateLeagueState((current) => ({
+      league: { ...current, liveMode: mode },
+    }));
     const msg =
       mode === "api-football"
         ? "Modo API-Football v3 seleccionado."
@@ -204,7 +249,10 @@ export async function handleLiveAction(
           ? "Modo Comisionado manual activo."
           : "Modo Replay en vivo activo.";
     broadcastLeagueSnapshot(updated, { mode, message: msg });
-    return { league: updated, meta: getSyncMeta(mode) };
+    return {
+      league: sanitizeLeagueForClient(updated),
+      meta: getSyncMeta(mode),
+    };
   }
 
   if (action === "replay_start") {
@@ -213,60 +261,95 @@ export async function handleLiveAction(
 
   if (action === "replay_pause") {
     stopReplayTimer();
+    const current = await getLeagueState();
     broadcastLeagueSnapshot(current, {
       replayRunning: false,
       message: "Replay pausado.",
     });
-    return { league: current, meta: getSyncMeta(current.liveMode) };
+    return {
+      league: sanitizeLeagueForClient(current),
+      meta: getSyncMeta(current.liveMode),
+    };
   }
 
   if (action === "replay_tick") {
-    const next = tickReplayLeague({ ...current, liveMode: "replay" });
-    const saved = await saveLeagueState(next);
+    const { league: saved } = await mutateLeagueState((current) => ({
+      league: tickReplayLeague({ ...current, liveMode: "replay" }),
+    }));
     broadcastLeagueSnapshot(saved, {
       mode: "replay",
       lastSyncedAt: new Date().toISOString(),
       message: `Avance +15' en Día ${saved.currentDaySlot}.`,
     });
-    return { league: saved, meta: getSyncMeta("replay") };
+    return {
+      league: sanitizeLeagueForClient(saved),
+      meta: getSyncMeta("replay"),
+    };
   }
 
   if (action === "replay_next_day") {
     stopReplayTimer();
-    const next = advanceReplayDaySlot({ ...current, liveMode: "replay" });
-    const saved = await saveLeagueState(next);
+    const { league: saved } = await mutateLeagueState((current) => ({
+      league: advanceReplayDaySlot({ ...current, liveMode: "replay" }),
+    }));
     broadcastLeagueSnapshot(saved, {
       mode: "replay",
       replayRunning: false,
       lastSyncedAt: new Date().toISOString(),
       message: `Día ${saved.currentDaySlot} listo. Ventana abierta para cambios de capitán y sustituciones.`,
     });
-    return { league: saved, meta: getSyncMeta("replay") };
+    return {
+      league: sanitizeLeagueForClient(saved),
+      meta: getSyncMeta("replay"),
+    };
   }
 
   if (action === "replay_reset") {
     stopReplayTimer();
-    const next = resetReplayCurrentMatchday(current);
-    const saved = await saveLeagueState(next);
+    const { league: saved } = await mutateLeagueState((current) => ({
+      league: resetReplayCurrentMatchday(current),
+    }));
     broadcastLeagueSnapshot(saved, {
       replayRunning: false,
       lastSyncedAt: new Date().toISOString(),
       message: `Jornada ${saved.currentMatchday} reiniciada.`,
     });
-    return { league: saved, meta: getSyncMeta(saved.liveMode) };
+    return {
+      league: sanitizeLeagueForClient(saved),
+      meta: getSyncMeta(saved.liveMode),
+    };
   }
 
   if (action === "finalize_matchday") {
     stopReplayTimer();
-    const next = finalizeMatchday(current);
-    const saved = await saveLeagueState(next);
+    const { league: saved, result } = await mutateLeagueState<{
+      wasCompleted: boolean;
+    }>((current) => {
+      if (current.tournamentCompleted) {
+        return { league: current, save: false, result: { wasCompleted: true } };
+      }
+      return {
+        league: finalizeMatchday(current),
+        result: { wasCompleted: false },
+      };
+    });
+
+    const msg = result?.wasCompleted
+      ? "El torneo ya está finalizado."
+      : saved.tournamentCompleted
+        ? "Jornada 6 cerrada. ¡Torneo Copa América finalizado!"
+        : `Jornada cerrada. Bienvenidos a la Jornada ${saved.currentMatchday}.`;
+
     broadcastLeagueSnapshot(saved, {
       replayRunning: false,
       lastSyncedAt: new Date().toISOString(),
-      message: `Jornada cerrada. Bienvenidos a la Jornada ${saved.currentMatchday}.`,
+      message: msg,
     });
-    return { league: saved, meta: getSyncMeta(saved.liveMode) };
+    return {
+      league: sanitizeLeagueForClient(saved),
+      meta: getSyncMeta(saved.liveMode),
+    };
   }
 
-  return runApiFootballSync();
+  return runApiFootballSync(true);
 }

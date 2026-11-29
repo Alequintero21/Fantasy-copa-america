@@ -9,9 +9,15 @@ import {
   SQUAD_SIZE,
   TEAMS,
 } from "../data/copa-america";
-import { canAddPlayerToSquad, type SquadMetrics } from "../lib/fantasy-logic";
+import {
+  canAddPlayerToSquad,
+  getActiveTeamCodes,
+  normalizeSearchText,
+  type SquadMetrics,
+} from "../lib/fantasy-logic";
 import type {
   ChipType,
+  MatchFixture,
   Player,
   Position,
   TournamentStage,
@@ -22,6 +28,7 @@ type SortOption = "form" | "baseline" | "price-desc" | "price-asc";
 
 interface PlayerMarketProps {
   players: Player[];
+  fixtures: MatchFixture[];
   metrics: SquadMetrics;
   stage: TournamentStage;
   activeChip: ChipType | null;
@@ -39,7 +46,10 @@ const POSITION_TABS: ReadonlyArray<{ key: Position | "ALL"; label: string }> = [
   { key: "DEL", label: "DEL" },
 ];
 
-const STATUS_DOT: Record<Player["status"], { label: string; dot: string; text: string }> = {
+const STATUS_DOT: Record<
+  Player["status"],
+  { label: string; dot: string; text: string }
+> = {
   disponible: {
     label: "Disponible",
     dot: "bg-[var(--status-positive)]",
@@ -55,11 +65,17 @@ const STATUS_DOT: Record<Player["status"], { label: string; dot: string; text: s
     dot: "bg-[var(--status-danger)]",
     text: "text-[var(--status-danger)]",
   },
+  suspendido: {
+    label: "Suspendido",
+    dot: "bg-[var(--status-danger)]",
+    text: "text-[var(--status-danger)]",
+  },
 };
 
 interface PlayerRowProps {
   player: Player;
   inSquad: boolean;
+  eliminated: boolean;
   canAdd: boolean;
   reason?: string;
   roundStarted: boolean;
@@ -69,6 +85,7 @@ interface PlayerRowProps {
 const PlayerMarketRow = memo(function PlayerMarketRow({
   player,
   inSquad,
+  eliminated,
   canAdd,
   reason,
   roundStarted,
@@ -80,7 +97,11 @@ const PlayerMarketRow = memo(function PlayerMarketRow({
   return (
     <tr
       className={`market-row border-b border-[var(--border-subtle)] transition-[background-color] duration-150 ease-snappy ${
-        inSquad ? "bg-[#eef6f1]" : "hover:bg-[var(--bg-canvas)]"
+        inSquad
+          ? "bg-[#eef6f1]"
+          : eliminated
+            ? "bg-[var(--bg-canvas)]/60 opacity-75"
+            : "hover:bg-[var(--bg-canvas)]"
       }`}
     >
       <td className="py-2.5 pl-3 pr-2">
@@ -90,7 +111,7 @@ const PlayerMarketRow = memo(function PlayerMarketRow({
             <p className="truncate text-[14px] font-semibold text-[var(--text-primary)]">
               {player.name}
             </p>
-            <p className="flex items-center gap-1.5 text-[13px] text-[var(--text-muted)]">
+            <p className="flex flex-wrap items-center gap-1.5 text-[13px] text-[var(--text-muted)]">
               <span aria-hidden="true">{team?.flag}</span>
               <span className="font-semibold text-[var(--brand-navy)]">
                 {player.position}
@@ -100,6 +121,11 @@ const PlayerMarketRow = memo(function PlayerMarketRow({
                 <span className={`inline-flex items-center gap-1 ${statusInfo.text}`}>
                   <span className={`h-1.5 w-1.5 rounded-full ${statusInfo.dot}`} />
                   {statusInfo.label}
+                </span>
+              ) : null}
+              {eliminated ? (
+                <span className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-muted)]">
+                  Eliminado
                 </span>
               ) : null}
             </p>
@@ -141,6 +167,7 @@ const PlayerMarketRow = memo(function PlayerMarketRow({
 
 export const PlayerMarket = memo(function PlayerMarket({
   players,
+  fixtures,
   metrics,
   stage,
   activeChip,
@@ -149,14 +176,23 @@ export const PlayerMarket = memo(function PlayerMarket({
   onPositionFilterChange,
   onAddPlayer,
 }: PlayerMarketProps) {
+  const activeTeamCodes = useMemo(
+    () => getActiveTeamCodes(fixtures),
+    [fixtures],
+  );
+  const hasEliminatedTeams =
+    activeTeamCodes.size > 0 && activeTeamCodes.size < Object.keys(TEAMS).length;
+
   const [search, setSearch] = useState("");
   const [teamFilter, setTeamFilter] = useState<string>("ALL");
   const [sortBy, setSortBy] = useState<SortOption>("form");
+  const [onlyAffordable, setOnlyAffordable] = useState(false);
+  const [onlyInTournament, setOnlyInTournament] = useState(hasEliminatedTeams);
 
   const deferredSearch = useDeferredValue(search);
 
   const filteredPlayers = useMemo(() => {
-    const query = deferredSearch.trim().toLowerCase();
+    const query = normalizeSearchText(deferredSearch);
 
     return players
       .filter((player) => {
@@ -166,10 +202,28 @@ export const PlayerMarket = memo(function PlayerMarket({
         if (teamFilter !== "ALL" && player.teamCode !== teamFilter) {
           return false;
         }
+        if (
+          onlyInTournament &&
+          activeTeamCodes.size > 0 &&
+          !activeTeamCodes.has(player.teamCode)
+        ) {
+          return false;
+        }
+        if (
+          onlyAffordable &&
+          activeChip !== "limitless" &&
+          !metrics.squadIdSet.has(player.id) &&
+          player.price > metrics.remainingBudget + 1e-6
+        ) {
+          return false;
+        }
         if (query) {
-          const teamName = TEAMS[player.teamCode]?.name.toLowerCase() ?? "";
+          const teamName = normalizeSearchText(
+            TEAMS[player.teamCode]?.name ?? "",
+          );
           return (
-            player.name.toLowerCase().includes(query) ||
+            normalizeSearchText(player.name).includes(query) ||
+            normalizeSearchText(player.shortName).includes(query) ||
             teamName.includes(query) ||
             player.teamCode.toLowerCase().includes(query)
           );
@@ -179,10 +233,24 @@ export const PlayerMarket = memo(function PlayerMarket({
       .toSorted((a, b) => {
         if (sortBy === "price-desc") return b.price - a.price || b.form - a.form;
         if (sortBy === "price-asc") return a.price - b.price || b.form - a.form;
-        if (sortBy === "baseline") return b.baselinePoints - a.baselinePoints || b.form - a.form;
+        if (sortBy === "baseline") {
+          return b.baselinePoints - a.baselinePoints || b.form - a.form;
+        }
         return b.form - a.form || b.baselinePoints - a.baselinePoints;
       });
-  }, [players, positionFilter, teamFilter, deferredSearch, sortBy]);
+  }, [
+    players,
+    positionFilter,
+    teamFilter,
+    onlyInTournament,
+    onlyAffordable,
+    activeChip,
+    activeTeamCodes,
+    metrics.squadIdSet,
+    metrics.remainingBudget,
+    deferredSearch,
+    sortBy,
+  ]);
 
   return (
     <section className="flex flex-col rounded-2xl border border-[var(--border-subtle)] bg-white shadow-sm">
@@ -193,8 +261,8 @@ export const PlayerMarket = memo(function PlayerMarket({
           </h2>
           <p className="text-[13px] text-[var(--text-muted)] tabular-nums">
             {filteredPlayers.length} de {players.length} disponibles · Máx.{" "}
-            {MAX_PER_TEAM_BY_STAGE[stage]} por selección · {metrics.squadIdSet.size}/
-            {SQUAD_SIZE}
+            {MAX_PER_TEAM_BY_STAGE[stage]} por selección ·{" "}
+            {metrics.squadIdSet.size}/{SQUAD_SIZE}
           </p>
         </div>
 
@@ -214,32 +282,60 @@ export const PlayerMarket = memo(function PlayerMarket({
         </label>
       </div>
 
-      {/* Busqueda y pais */}
-      <div className="grid grid-cols-1 gap-2 border-b border-[var(--border-subtle)] px-4 py-3 sm:grid-cols-[1fr_205px]">
-        <div className="relative self-center">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Buscar jugador o selección..."
-            className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2 pl-9 pr-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--brand-navy)] focus:outline-none"
-          />
+      {/* Busqueda, pais y toggles rapidos */}
+      <div className="space-y-2 border-b border-[var(--border-subtle)] px-4 py-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_205px]">
+          <div className="relative self-center">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Buscar jugador o selección (sin tildes)..."
+              className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] py-2 pl-9 pr-3 text-[14px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--brand-navy)] focus:outline-none"
+            />
+          </div>
+
+          <select
+            value={teamFilter}
+            onChange={(e) => setTeamFilter(e.target.value)}
+            aria-label="Filtrar por selección"
+            className="h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13.5px] font-medium text-[var(--text-primary)] focus:border-[var(--brand-navy)] focus:outline-none"
+          >
+            <option value="ALL">Todas las selecciones</option>
+            {SORTED_TEAMS.map((team) => (
+              <option key={team.code} value={team.code}>
+                {team.flag} {team.name}
+                {activeTeamCodes.size > 0 && !activeTeamCodes.has(team.code)
+                  ? " (Elim.)"
+                  : ""}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <select
-          value={teamFilter}
-          onChange={(e) => setTeamFilter(e.target.value)}
-          aria-label="Filtrar por selección"
-          className="h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 text-[13.5px] font-medium text-[var(--text-primary)] focus:border-[var(--brand-navy)] focus:outline-none"
-        >
-          <option value="ALL">Todas las selecciones</option>
-          {SORTED_TEAMS.map((team) => (
-            <option key={team.code} value={team.code}>
-              {team.flag} {team.name}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-4 text-[13px] text-[var(--text-muted)]">
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="checkbox"
+              checked={onlyAffordable}
+              onChange={(e) => setOnlyAffordable(e.target.checked)}
+              className="accent-[var(--brand-navy)]"
+            />
+            Solo dentro de mi presupuesto
+          </label>
+          {hasEliminatedTeams ? (
+            <label className="inline-flex cursor-pointer items-center gap-1.5">
+              <input
+                type="checkbox"
+                checked={onlyInTournament}
+                onChange={(e) => setOnlyInTournament(e.target.checked)}
+                className="accent-[var(--brand-navy)]"
+              />
+              Solo selecciones en competencia
+            </label>
+          ) : null}
+        </div>
       </div>
 
       {/* Pestanas de posicion estilo underline */}
@@ -257,7 +353,11 @@ export const PlayerMarket = memo(function PlayerMarket({
               role="radio"
               aria-checked={active}
               onClick={() => onPositionFilterChange(tab.key)}
-              title={tab.key === "ALL" ? "Todas las posiciones" : POSITION_LABELS[tab.key]}
+              title={
+                tab.key === "ALL"
+                  ? "Todas las posiciones"
+                  : POSITION_LABELS[tab.key]
+              }
               className={`border-b-2 py-2.5 text-[13.5px] font-bold transition-[border-color,color,background-color] duration-150 ease-snappy ${
                 active
                   ? "border-[var(--brand-navy)] bg-white text-[var(--brand-navy)]"
@@ -295,6 +395,9 @@ export const PlayerMarket = memo(function PlayerMarket({
             <tbody>
               {filteredPlayers.map((player) => {
                 const inSquad = metrics.squadIdSet.has(player.id);
+                const eliminated =
+                  activeTeamCodes.size > 0 &&
+                  !activeTeamCodes.has(player.teamCode);
                 const validation = inSquad
                   ? { ok: false }
                   : canAddPlayerToSquad(metrics, player, stage, activeChip);
@@ -304,6 +407,7 @@ export const PlayerMarket = memo(function PlayerMarket({
                     key={player.id}
                     player={player}
                     inSquad={inSquad}
+                    eliminated={eliminated}
                     canAdd={validation.ok}
                     reason={validation.reason}
                     roundStarted={roundStarted}

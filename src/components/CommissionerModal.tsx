@@ -1,17 +1,25 @@
 "use client";
 
 import {
+  AlertTriangle,
   CheckCircle2,
   FastForward,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
+  Save,
   X,
 } from "lucide-react";
-import { useState } from "react";
-import { PLAYER_MAP, TEAMS } from "../data/copa-america";
-import type { LeagueState, LiveMode, SyncMeta } from "../types/fantasy";
+import { useEffect, useMemo, useState } from "react";
+import { PLAYER_MAP, PLAYERS, TEAMS } from "../data/copa-america";
+import type {
+  LeagueState,
+  LiveMode,
+  MatchStatus,
+  PlayerMatchStats,
+  SyncMeta,
+} from "../types/fantasy";
 
 interface CommissionerModalProps {
   league: LeagueState;
@@ -33,12 +41,33 @@ interface CommissionerModalProps {
     fixtureId: string;
     action: "set_motm" | "toggle_outside_box" | "manual_match_update";
     playerId?: string;
+    goalsOutsideBox?: number;
     homeScore?: number;
     awayScore?: number;
     minute?: number;
-    status?: "proximo" | "en_vivo" | "finalizado";
+    status?: MatchStatus;
+    wentToExtraTime?: boolean;
+    playerStatPatch?: Partial<PlayerMatchStats>;
   }) => void;
 }
+
+const DEFAULT_STAT_DRAFT = {
+  minutes: 90,
+  goals: 0,
+  goalsOutsideBox: 0,
+  assists: 0,
+  saves: 0,
+  penaltiesSaved: 0,
+  penaltiesWon: 0,
+  penaltiesConceded: 0,
+  penaltiesMissed: 0,
+  ballRecoveries: 0,
+  goalsConceded: 0,
+  ownGoals: 0,
+  yellowCards: 0,
+  redCard: 0,
+  cleanSheet: false,
+};
 
 export function CommissionerModal({
   league,
@@ -56,6 +85,94 @@ export function CommissionerModal({
 
   const [manualHome, setManualHome] = useState(selectedFixture?.homeScore ?? 0);
   const [manualAway, setManualAway] = useState(selectedFixture?.awayScore ?? 0);
+  const [manualMinute, setManualMinute] = useState(selectedFixture?.minute ?? 90);
+  const [manualStatus, setManualStatus] = useState<MatchStatus>(
+    selectedFixture?.status ?? "finalizado",
+  );
+  const [manualExtraTime, setManualExtraTime] = useState(
+    Boolean(selectedFixture?.wentToExtraTime),
+  );
+
+  const matchRoster = useMemo(() => {
+    if (!selectedFixture) return [];
+    return PLAYERS.filter(
+      (p) =>
+        p.teamCode === selectedFixture.homeTeam ||
+        p.teamCode === selectedFixture.awayTeam,
+    );
+  }, [selectedFixture]);
+
+  const [editPlayerId, setEditPlayerId] = useState<string>(
+    matchRoster[0]?.id ?? "",
+  );
+  const [statDraft, setStatDraft] = useState(DEFAULT_STAT_DRAFT);
+  const [confirmAction, setConfirmAction] = useState<"reset" | "finalize" | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (confirmAction) {
+          setConfirmAction(null);
+        } else {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmAction, onClose]);
+
+  useEffect(() => {
+    if (!selectedFixture) return;
+    if (selectedFixture.id !== selectedFixtureId) {
+      setSelectedFixtureId(selectedFixture.id);
+    }
+    setManualHome(selectedFixture.homeScore);
+    setManualAway(selectedFixture.awayScore);
+    setManualMinute(selectedFixture.minute);
+    setManualStatus(selectedFixture.status);
+    setManualExtraTime(Boolean(selectedFixture.wentToExtraTime));
+  }, [selectedFixture, selectedFixtureId]);
+
+  useEffect(() => {
+    if (!matchRoster.some((p) => p.id === editPlayerId)) {
+      setEditPlayerId(matchRoster[0]?.id ?? "");
+    }
+  }, [matchRoster, editPlayerId]);
+
+  useEffect(() => {
+    if (!selectedFixture || !editPlayerId) return;
+    const existing = selectedFixture.playerStats[editPlayerId];
+    if (existing) {
+      setStatDraft({
+        minutes: existing.minutes,
+        goals: existing.goals,
+        goalsOutsideBox: existing.goalsOutsideBox,
+        assists: existing.assists,
+        saves: existing.saves,
+        penaltiesSaved: existing.penaltiesSaved,
+        penaltiesWon: existing.penaltiesWon,
+        penaltiesConceded: existing.penaltiesConceded,
+        penaltiesMissed: existing.penaltiesMissed,
+        ballRecoveries: existing.ballRecoveries,
+        goalsConceded: existing.goalsConceded,
+        ownGoals: existing.ownGoals,
+        yellowCards: existing.yellowCards,
+        redCard: existing.redCard,
+        cleanSheet: existing.cleanSheet,
+      });
+    } else {
+      setStatDraft(DEFAULT_STAT_DRAFT);
+    }
+  }, [selectedFixture, editPlayerId]);
+
+  const maxDaySlot = league.fixtures.reduce(
+    (max, f) => (f.daySlot > max ? f.daySlot : max),
+    1,
+  );
+  const hasNextDaySlot = league.currentDaySlot < maxDaySlot;
 
   const fixturePlayers = selectedFixture
     ? Object.values(selectedFixture.playerStats)
@@ -63,8 +180,13 @@ export function CommissionerModal({
           stat: s,
           player: PLAYER_MAP.get(s.playerId),
         }))
-        .filter((x): x is { stat: typeof x.stat; player: NonNullable<typeof x.player> } =>
-          Boolean(x.player),
+        .filter(
+          (
+            x,
+          ): x is {
+            stat: typeof x.stat;
+            player: NonNullable<typeof x.player>;
+          } => Boolean(x.player),
         )
     : [];
 
@@ -148,10 +270,11 @@ export function CommissionerModal({
         {/* Controles segun modo */}
         <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
           <p className="mb-2.5 text-[14px] font-semibold text-[var(--text-primary)]">
-            Control de la Jornada {league.currentMatchday} (Día {league.currentDaySlot})
+            Control de la Jornada {league.currentMatchday} (Día{" "}
+            {league.currentDaySlot})
           </p>
           <div className="flex flex-wrap gap-2">
-            {league.liveMode === "replay" ? (
+            {league.liveMode === "replay" && !league.tournamentCompleted ? (
               <>
                 <button
                   type="button"
@@ -181,17 +304,20 @@ export function CommissionerModal({
                 >
                   Avanzar +15&apos;
                 </button>
+                {hasNextDaySlot ? (
+                  <button
+                    type="button"
+                    onClick={() => onLiveAction("replay_next_day")}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--brand-navy)]"
+                  >
+                    <FastForward className="h-4 w-4" />
+                    Cerrar Día {league.currentDaySlot} y abrir Día{" "}
+                    {league.currentDaySlot + 1}
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  onClick={() => onLiveAction("replay_next_day")}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--brand-navy)]"
-                >
-                  <FastForward className="h-4 w-4" />
-                  Cerrar Día {league.currentDaySlot} y abrir siguiente
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onLiveAction("replay_reset")}
+                  onClick={() => setConfirmAction("reset")}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-white px-3 py-2 text-[13.5px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   <RotateCcw className="h-4 w-4" />
@@ -200,7 +326,8 @@ export function CommissionerModal({
               </>
             ) : null}
 
-            {league.liveMode === "api-football" ? (
+            {league.liveMode === "api-football" &&
+            !league.tournamentCompleted ? (
               <button
                 type="button"
                 onClick={() => onLiveAction("api_sync")}
@@ -213,13 +340,54 @@ export function CommissionerModal({
 
             <button
               type="button"
-              onClick={() => onLiveAction("finalize_matchday")}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--status-positive)]/50 bg-[#eef6f1] px-3.5 py-2 text-[13.5px] font-semibold text-[var(--status-positive)] hover:bg-[#dfeee5]"
+              disabled={Boolean(league.tournamentCompleted)}
+              onClick={() => setConfirmAction("finalize")}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--status-positive)]/50 bg-[#eef6f1] px-3.5 py-2 text-[13.5px] font-semibold text-[var(--status-positive)] hover:bg-[#dfeee5] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <CheckCircle2 className="h-4 w-4" />
-              Finalizar Jornada {league.currentMatchday} y pasar a la siguiente
+              {league.tournamentCompleted
+                ? "Torneo finalizado"
+                : league.currentMatchday >= 6
+                  ? "Finalizar Jornada 6 y cerrar torneo"
+                  : `Finalizar Jornada ${league.currentMatchday} y pasar a la ${league.currentMatchday + 1}`}
             </button>
           </div>
+
+          {confirmAction ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-warning)]/45 bg-[#fef7e6] px-3.5 py-2.5 text-[13px]">
+              <div className="flex items-center gap-2 font-medium text-[var(--status-warning)]">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <span>
+                  {confirmAction === "reset"
+                    ? `¿Seguro que deseas reiniciar la Jornada ${league.currentMatchday} a 0'? Se borrarán las estadísticas en curso.`
+                    : `¿Confirmas cerrar la Jornada ${league.currentMatchday}? Se aplicarán autosubs y se sumarán los puntos al historial.`}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setConfirmAction(null)}
+                  className="rounded-lg border border-[var(--border-subtle)] bg-white px-2.5 py-1 font-semibold text-[var(--text-muted)]"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const action =
+                      confirmAction === "reset"
+                        ? "replay_reset"
+                        : "finalize_matchday";
+                    setConfirmAction(null);
+                    onLiveAction(action);
+                  }}
+                  className="rounded-lg bg-[var(--brand-navy)] px-3 py-1 font-bold text-white"
+                >
+                  Confirmar
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {/* Edicion / Overrides por partido */}
@@ -227,69 +395,203 @@ export function CommissionerModal({
           <div className="mt-5 border-t border-[var(--border-subtle)] pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[14px] font-semibold text-[var(--text-primary)]">
-                Ajustes de partido (MOTM y goles fuera del área)
+                Ajustes de partido (MOTM, fuera de área y editor manual)
               </p>
               <select
                 value={selectedFixture.id}
-                onChange={(e) => {
-                  const next = league.fixtures.find((f) => f.id === e.target.value);
-                  setSelectedFixtureId(e.target.value);
-                  if (next) {
-                    setManualHome(next.homeScore);
-                    setManualAway(next.awayScore);
-                  }
-                }}
+                onChange={(e) => setSelectedFixtureId(e.target.value)}
                 aria-label="Seleccionar partido para editar"
                 className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[13.5px] text-[var(--text-primary)]"
               >
                 {league.fixtures.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {TEAMS[f.homeTeam]?.name} vs {TEAMS[f.awayTeam]?.name} (Día {f.daySlot})
+                    {TEAMS[f.homeTeam]?.name} vs {TEAMS[f.awayTeam]?.name} (Día{" "}
+                    {f.daySlot})
                   </option>
                 ))}
               </select>
             </div>
 
             {league.liveMode === "manual" ? (
-              <div className="mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
-                <label className="text-[13px] font-medium text-[var(--text-muted)]">
-                  {selectedFixture.homeTeam}:{" "}
-                  <input
-                    type="number"
-                    min={0}
-                    max={20}
-                    value={manualHome}
-                    onChange={(e) => setManualHome(Number(e.target.value))}
-                    className="ml-1 w-14 rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1 text-[var(--text-primary)]"
-                  />
-                </label>
-                <label className="text-[13px] font-medium text-[var(--text-muted)]">
-                  {selectedFixture.awayTeam}:{" "}
-                  <input
-                    type="number"
-                    min={0}
-                    max={20}
-                    value={manualAway}
-                    onChange={(e) => setManualAway(Number(e.target.value))}
-                    className="ml-1 w-14 rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1 text-[var(--text-primary)]"
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOverride({
-                      fixtureId: selectedFixture.id,
-                      action: "manual_match_update",
-                      homeScore: manualHome,
-                      awayScore: manualAway,
-                      minute: 90,
-                      status: "finalizado",
-                    })
-                  }
-                  className="rounded-lg bg-[var(--brand-navy)] px-3 py-1.5 text-[13px] font-semibold text-white"
-                >
-                  Guardar marcador final
-                </button>
+              <div className="mt-3 space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="text-[13px] font-medium text-[var(--text-muted)]">
+                    {selectedFixture.homeTeam}:{" "}
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={manualHome}
+                      onChange={(e) =>
+                        setManualHome(Math.max(0, Number(e.target.value)))
+                      }
+                      className="ml-1 w-14 rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1 text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <label className="text-[13px] font-medium text-[var(--text-muted)]">
+                    {selectedFixture.awayTeam}:{" "}
+                    <input
+                      type="number"
+                      min={0}
+                      max={20}
+                      value={manualAway}
+                      onChange={(e) =>
+                        setManualAway(Math.max(0, Number(e.target.value)))
+                      }
+                      className="ml-1 w-14 rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1 text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <label className="text-[13px] font-medium text-[var(--text-muted)]">
+                    Min:{" "}
+                    <input
+                      type="number"
+                      min={0}
+                      max={130}
+                      value={manualMinute}
+                      onChange={(e) =>
+                        setManualMinute(Math.max(0, Number(e.target.value)))
+                      }
+                      className="ml-1 w-16 rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1 text-[var(--text-primary)]"
+                    />
+                  </label>
+                  <select
+                    value={manualStatus}
+                    onChange={(e) =>
+                      setManualStatus(e.target.value as MatchStatus)
+                    }
+                    aria-label="Estado del partido"
+                    className="rounded-lg border border-[var(--border-subtle)] bg-white px-2.5 py-1 text-[13px] font-medium text-[var(--text-primary)]"
+                  >
+                    <option value="proximo">Próximo</option>
+                    <option value="en_vivo">En vivo</option>
+                    <option value="suspendido">Suspendido</option>
+                    <option value="pospuesto">Pospuesto</option>
+                    <option value="finalizado">Finalizado</option>
+                  </select>
+                  <label className="inline-flex items-center gap-1.5 text-[13px] text-[var(--text-muted)]">
+                    <input
+                      type="checkbox"
+                      checked={manualExtraTime}
+                      onChange={(e) => setManualExtraTime(e.target.checked)}
+                      className="accent-[var(--brand-navy)]"
+                    />
+                    Prórroga
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOverride({
+                        fixtureId: selectedFixture.id,
+                        action: "manual_match_update",
+                        homeScore: manualHome,
+                        awayScore: manualAway,
+                        minute: manualMinute,
+                        status: manualStatus,
+                        wentToExtraTime: manualExtraTime,
+                      })
+                    }
+                    className="rounded-lg bg-[var(--brand-navy)] px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-[var(--brand-navy-hover)]"
+                  >
+                    Guardar partido
+                  </button>
+                </div>
+
+                {/* Editor manual de estadisticas por jugador */}
+                <div className="border-t border-[var(--border-subtle)] pt-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[13px] font-semibold text-[var(--text-primary)]">
+                      Cargar estadísticas de jugador
+                    </p>
+                    <select
+                      value={editPlayerId}
+                      onChange={(e) => setEditPlayerId(e.target.value)}
+                      aria-label="Seleccionar futbolista"
+                      className="rounded-lg border border-[var(--border-subtle)] bg-white px-2.5 py-1 text-[13px]"
+                    >
+                      {matchRoster.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.teamCode} · {p.name} ({p.position})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="mt-2.5 grid grid-cols-2 gap-2 text-[12.5px] sm:grid-cols-4">
+                    {(
+                      [
+                        { key: "minutes", label: "Minutos", max: 130 },
+                        { key: "goals", label: "Goles", max: 10 },
+                        { key: "goalsOutsideBox", label: "Fuera área", max: 10 },
+                        { key: "assists", label: "Asistencias", max: 10 },
+                        { key: "saves", label: "Atajadas", max: 20 },
+                        { key: "penaltiesSaved", label: "Pen. ataj.", max: 5 },
+                        { key: "penaltiesWon", label: "Pen. gan.", max: 5 },
+                        { key: "penaltiesConceded", label: "Pen. com.", max: 5 },
+                        { key: "penaltiesMissed", label: "Pen. err.", max: 5 },
+                        { key: "ballRecoveries", label: "Recup.", max: 30 },
+                        { key: "goalsConceded", label: "Goles rec.", max: 15 },
+                        { key: "ownGoals", label: "Autogoles", max: 5 },
+                        { key: "yellowCards", label: "Amarillas", max: 2 },
+                        { key: "redCard", label: "Roja", max: 1 },
+                      ] as const
+                    ).map((field) => (
+                      <label
+                        key={field.key}
+                        className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1"
+                      >
+                        <span className="text-[var(--text-muted)]">
+                          {field.label}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={field.max}
+                          value={statDraft[field.key]}
+                          onChange={(e) =>
+                            setStatDraft((prev) => ({
+                              ...prev,
+                              [field.key]: Math.max(0, Number(e.target.value)),
+                            }))
+                          }
+                          className="w-12 text-right font-semibold tabular-nums text-[var(--text-primary)] focus:outline-none"
+                        />
+                      </label>
+                    ))}
+                    <label className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1 text-[var(--text-muted)]">
+                      <input
+                        type="checkbox"
+                        checked={statDraft.cleanSheet}
+                        onChange={(e) =>
+                          setStatDraft((prev) => ({
+                            ...prev,
+                            cleanSheet: e.target.checked,
+                          }))
+                        }
+                        className="accent-[var(--brand-navy)]"
+                      />
+                      Portería 0
+                    </label>
+                  </div>
+
+                  <div className="mt-2.5 flex justify-end">
+                    <button
+                      type="button"
+                      disabled={!editPlayerId}
+                      onClick={() =>
+                        onOverride({
+                          fixtureId: selectedFixture.id,
+                          action: "manual_match_update",
+                          playerId: editPlayerId,
+                          playerStatPatch: statDraft,
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--brand-navy)] px-3 py-1.5 text-[13px] font-semibold text-white hover:bg-[var(--brand-navy-hover)]"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Guardar jugador
+                    </button>
+                  </div>
+                </div>
               </div>
             ) : null}
 
@@ -301,10 +603,11 @@ export function CommissionerModal({
                     className="flex flex-wrap items-center justify-between gap-2 py-2 text-[13px]"
                   >
                     <span className="font-medium text-[var(--text-primary)]">
-                      {player.shortName} ({player.teamCode}) · {stat.goals}G {stat.assists}A
+                      {player.shortName} ({player.teamCode}) · {stat.goals}G{" "}
+                      {stat.assists}A
                     </span>
                     <div className="flex items-center gap-2">
-                      {stat.goals > 0 ? (
+                      {league.allowOutsideBoxBonus && stat.goals > 0 ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -320,7 +623,7 @@ export function CommissionerModal({
                               : "border-[var(--border-subtle)] bg-white text-[var(--text-muted)]"
                           }`}
                         >
-                          Fuera del área (+1)
+                          Fuera área ({stat.goalsOutsideBox}/{stat.goals})
                         </button>
                       ) : null}
                       <button
@@ -346,7 +649,7 @@ export function CommissionerModal({
               </div>
             ) : (
               <p className="mt-3 text-[13px] text-[var(--text-muted)]">
-                Inicia el Replay o sincroniza el partido para editar MOTM y bonificaciones.
+                Inicia el Replay, sincroniza el partido o carga estadísticas en modo Manual para editar MOTM y bonificaciones.
               </p>
             )}
           </div>

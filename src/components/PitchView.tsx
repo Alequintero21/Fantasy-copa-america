@@ -1,7 +1,17 @@
 "use client";
 
-import { Crown, ListFilter, Plus, Repeat2, X } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  Crown,
+  ListFilter,
+  Plus,
+  Repeat2,
+  ShieldAlert,
+  X,
+} from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   FORMATIONS,
   PLAYER_MAP,
@@ -12,7 +22,9 @@ import {
   calculatePlayerMatchPoints,
   evaluateCaptainSwitch,
   evaluateSwapEligibility,
+  getActiveTeamCodes,
   getTeamFixtureMap,
+  hasMatchdayStarted,
 } from "../lib/fantasy-logic";
 import type {
   ManagerTeam,
@@ -41,12 +53,14 @@ interface PitchViewProps {
   allowOutsideBoxBonus: boolean;
   incomingHighlightIds?: ReadonlySet<string>;
   onSelectCaptain?: (playerId: string) => void;
+  onSelectViceCaptain?: (playerId: string) => void;
   onSwapPlayers?: (starterId: string, benchId: string) => void;
+  onReorderBench?: (fromIndex: number, toIndex: number) => void;
   onRemovePlayer?: (playerId: string, position: Position) => void;
   onFilterPosition?: (position: Position | "ALL") => void;
 }
 
-// Orientacion igual a la captura de referencia: DEL arriba -> MED -> DEF -> POR abajo -> Banco
+// Orientacion: DEL arriba -> MED -> DEF -> POR abajo -> Banco
 const ROW_ORDER: readonly Position[] = ["DEL", "MED", "DEF", "POR"];
 
 const PITCH_LINES = (
@@ -69,6 +83,7 @@ function formatBadgeText(
   badgeMode: PitchBadgeMode,
   fixture: MatchFixture | undefined,
   displayPoints: number,
+  eliminated: boolean,
 ): string {
   if (badgeMode === "precio") {
     return `${player.price.toFixed(1)}M`;
@@ -77,16 +92,39 @@ function formatBadgeText(
     return `${displayPoints} pts`;
   }
   if (badgeMode === "fecha") {
+    if (eliminated) return "Eliminado";
     if (!fixture) return "Por definir";
     if (fixture.status === "en_vivo") return `${fixture.minute}' en juego`;
+    if (fixture.status === "suspendido") return "Suspendido";
+    if (fixture.status === "pospuesto") return "Pospuesto";
     if (fixture.status === "finalizado") return "Finalizado";
     return fixture.kickoffLabel;
   }
   // rival
+  if (eliminated) return "Eliminado";
   if (!fixture) return player.teamCode;
   const isHome = fixture.homeTeam === player.teamCode;
   const opp = isHome ? fixture.awayTeam : fixture.homeTeam;
   return `v ${opp} (${isHome ? "L" : "V"})`;
+}
+
+function getPlayerStatusIndicator(
+  player: Player,
+  eliminated: boolean,
+): { title: string; colorClass: string } | null {
+  if (eliminated) {
+    return { title: "Selección eliminada", colorClass: "bg-slate-600" };
+  }
+  if (player.status === "lesionado") {
+    return { title: "Lesionado", colorClass: "bg-[var(--status-danger)]" };
+  }
+  if (player.status === "suspendido") {
+    return { title: "Suspendido", colorClass: "bg-[var(--status-danger)]" };
+  }
+  if (player.status === "duda") {
+    return { title: "Duda", colorClass: "bg-[var(--status-warning)]" };
+  }
+  return null;
 }
 
 export const PitchView = memo(function PitchView({
@@ -98,18 +136,70 @@ export const PitchView = memo(function PitchView({
   allowOutsideBoxBonus,
   incomingHighlightIds,
   onSelectCaptain,
+  onSelectViceCaptain,
   onSwapPlayers,
+  onReorderBench,
   onRemovePlayer,
   onFilterPosition,
 }: PitchViewProps) {
+  const roundStarted = useMemo(() => hasMatchdayStarted(fixtures), [fixtures]);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
   const [selectedForSubId, setSelectedForSubId] = useState<string | null>(null);
-  const [badgeMode, setBadgeMode] = useState<PitchBadgeMode>(
-    mode === "transferencias" || mode === "preview" ? "precio" : "rival",
+  const [subBlockReason, setSubBlockReason] = useState<string | null>(null);
+  const [badgeMode, setBadgeMode] = useState<PitchBadgeMode>(() =>
+    mode === "transferencias" || mode === "preview"
+      ? "precio"
+      : hasMatchdayStarted(fixtures)
+        ? "puntos"
+        : "rival",
   );
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
+  const filterMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!subsMode) {
+      setSelectedForSubId(null);
+      setSubBlockReason(null);
+    }
+  }, [subsMode]);
+
+  useEffect(() => {
+    if (mode === "equipo" && roundStarted) {
+      setBadgeMode((prev) => (prev === "rival" ? "puntos" : prev));
+    }
+  }, [mode, roundStarted]);
+
+  useEffect(() => {
+    if (!selectedPlayerId && !filterMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setSelectedPlayerId(null);
+        setFilterMenuOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [selectedPlayerId, filterMenuOpen]);
+
+  useEffect(() => {
+    if (!filterMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        filterMenuRef.current &&
+        !filterMenuRef.current.contains(e.target as Node)
+      ) {
+        setFilterMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    return () => document.removeEventListener("mousedown", onPointerDown);
+  }, [filterMenuOpen]);
 
   const teamFixtureMap = useMemo(() => getTeamFixtureMap(fixtures), [fixtures]);
+  const activeTeamCodes = useMemo(
+    () => getActiveTeamCodes(fixtures),
+    [fixtures],
+  );
 
   const startersByPos = useMemo(() => {
     const grouped: Record<Position, Player[]> = {
@@ -133,7 +223,6 @@ export const PitchView = memo(function PitchView({
     [manager.benchIds],
   );
 
-  // Calcular objetivos legales cuando estamos en modo Cambios (subsMode)
   const eligibleSubTargets = useMemo(() => {
     const validMap = new Map<string, { starterId: string; benchId: string }>();
     if (!subsMode || !selectedForSubId) return validMap;
@@ -152,6 +241,20 @@ export const PitchView = memo(function PitchView({
     return validMap;
   }, [subsMode, selectedForSubId, manager, fixtures]);
 
+  const explainNoTargets = (player: Player) => {
+    const isStarter = manager.starterIds.includes(player.id);
+    const pool = isStarter ? manager.benchIds : manager.starterIds;
+    for (const candidateId of pool) {
+      const starterId = isStarter ? player.id : candidateId;
+      const benchId = isStarter ? candidateId : player.id;
+      const check = evaluateSwapEligibility(manager, starterId, benchId, fixtures);
+      if (!check.ok && check.reason) {
+        return check.reason;
+      }
+    }
+    return `${player.shortName} no tiene reemplazos legales disponibles.`;
+  };
+
   const handlePlayerClick = (player: Player) => {
     if (mode === "preview") return;
 
@@ -163,15 +266,27 @@ export const PitchView = memo(function PitchView({
     if (subsMode) {
       if (selectedForSubId === player.id) {
         setSelectedForSubId(null);
+        setSubBlockReason(null);
         return;
       }
       const matchTarget = eligibleSubTargets.get(player.id);
       if (matchTarget) {
         onSwapPlayers?.(matchTarget.starterId, matchTarget.benchId);
         setSelectedForSubId(null);
+        setSubBlockReason(null);
         return;
       }
       setSelectedForSubId(player.id);
+
+      // Evaluar si tiene al menos 1 objetivo valido
+      const isStarter = manager.starterIds.includes(player.id);
+      const pool = isStarter ? manager.benchIds : manager.starterIds;
+      const hasAnyValid = pool.some((candidateId) => {
+        const starterId = isStarter ? player.id : candidateId;
+        const benchId = isStarter ? candidateId : player.id;
+        return evaluateSwapEligibility(manager, starterId, benchId, fixtures).ok;
+      });
+      setSubBlockReason(hasAnyValid ? null : explainNoTargets(player));
       return;
     }
 
@@ -212,7 +327,12 @@ export const PitchView = memo(function PitchView({
         if (!candidate) return null;
         const starterId = selectedIsStarter ? selectedPlayer.id : candidateId;
         const benchId = selectedIsStarter ? candidateId : selectedPlayer.id;
-        const check = evaluateSwapEligibility(manager, starterId, benchId, fixtures);
+        const check = evaluateSwapEligibility(
+          manager,
+          starterId,
+          benchId,
+          fixtures,
+        );
         return {
           candidate,
           starterId,
@@ -223,16 +343,24 @@ export const PitchView = memo(function PitchView({
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
   }, [selectedPlayer, selectedIsStarter, manager, fixtures]);
 
-  // Si hay huecos en transferencias usamos limites de posicion maximos/formacion actual
   const activeFormationLimits = FORMATIONS[manager.formation];
+  const firstBenchIsGk =
+    benchPlayers[0] && benchPlayers[0].position === "POR";
 
   return (
     <section
       aria-label="Cancha táctica y banco de suplentes"
       className="overflow-hidden rounded-2xl border border-[#c7d9cc] shadow-sm"
     >
+      {subsMode && subBlockReason ? (
+        <div className="flex items-center gap-2 border-b border-[var(--status-warning)]/40 bg-[#fef7e6] px-4 py-2 text-[13px] font-medium text-[var(--status-warning)]">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{subBlockReason}</span>
+        </div>
+      ) : null}
+
       {/* Campo de cesped verde */}
-      <div className="relative px-2 pb-14 pt-5 sm:px-5 sm:pb-12 sm:pt-6">
+      <div className="relative px-1.5 pb-14 pt-5 sm:px-5 sm:pb-12 sm:pt-6">
         {PITCH_LINES}
 
         <div className="relative z-10 flex min-h-[430px] flex-col justify-between gap-5 sm:min-h-[480px]">
@@ -246,13 +374,22 @@ export const PitchView = memo(function PitchView({
               { length: targetCount },
               (_, idx) => playersInPos[idx] ?? null,
             );
+            const isFiveRow = slots.length >= 5;
 
             return (
               <div
                 key={position}
-                className="flex w-full flex-wrap items-start justify-center gap-1.5 sm:gap-4"
+                className={`flex w-full items-start justify-center ${
+                  isFiveRow
+                    ? "flex-nowrap gap-1 sm:gap-3"
+                    : "flex-wrap gap-1.5 sm:gap-4"
+                }`}
               >
                 {slots.map((player, index) => {
+                  const cardWidthClass = isFiveRow
+                    ? "w-[66px] sm:w-[98px]"
+                    : "w-[78px] sm:w-[102px]";
+
                   if (!player) {
                     return (
                       <button
@@ -260,16 +397,16 @@ export const PitchView = memo(function PitchView({
                         type="button"
                         onClick={() => onFilterPosition?.(position)}
                         title={`Fichar ${POSITION_LABELS[position]}`}
-                        className="group flex w-[80px] flex-col items-center transition-[transform] duration-150 ease-snappy hover:-translate-y-0.5 sm:w-[100px]"
+                        className={`group flex ${cardWidthClass} flex-col items-center transition-[transform] duration-150 ease-snappy hover:-translate-y-0.5`}
                       >
-                        <div className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-dashed border-white/75 bg-white/15 text-white transition-[background-color] duration-150 ease-snappy group-hover:bg-white/25 sm:h-[52px] sm:w-[52px]">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-dashed border-white/75 bg-white/15 text-white transition-[background-color] duration-150 ease-snappy group-hover:bg-white/25 sm:h-[52px] sm:w-[52px]">
                           <Plus className="h-5 w-5" />
                         </div>
                         <div className="mt-1.5 w-full overflow-hidden rounded-md shadow-sm">
-                          <div className="bg-white/95 px-1.5 py-0.5 text-center text-[13px] font-bold leading-tight text-[var(--text-primary)]">
+                          <div className="bg-white/95 px-1 py-0.5 text-center text-[12px] font-bold leading-tight text-[var(--text-primary)] sm:text-[13px]">
                             Fichar
                           </div>
-                          <div className="bg-[var(--brand-navy)] px-1.5 py-0.5 text-center text-[13px] font-semibold leading-tight text-white">
+                          <div className="bg-[var(--brand-navy)] px-1 py-0.5 text-center text-[12px] font-semibold leading-tight text-white sm:text-[13px]">
                             {position}
                           </div>
                         </div>
@@ -278,8 +415,17 @@ export const PitchView = memo(function PitchView({
                   }
 
                   const isCaptain = player.id === manager.captainId;
+                  const isViceCaptain = player.id === manager.viceCaptainId;
                   const stat = liveStatsMap[player.id];
                   const fixture = teamFixtureMap.get(player.teamCode);
+                  const eliminated =
+                    activeTeamCodes.size > 0 &&
+                    !activeTeamCodes.has(player.teamCode);
+                  const statusDot = getPlayerStatusIndicator(
+                    player,
+                    eliminated,
+                  );
+
                   const rawPoints = calculatePlayerMatchPoints(
                     stat,
                     player.position,
@@ -291,13 +437,15 @@ export const PitchView = memo(function PitchView({
                     subsMode && selectedForSubId === player.id;
                   const isEligibleForSub =
                     subsMode && eligibleSubTargets.has(player.id);
-                  const isIncoming = incomingHighlightIds?.has(player.id) ?? false;
+                  const isIncoming =
+                    incomingHighlightIds?.has(player.id) ?? false;
 
                   const bottomLabel = formatBadgeText(
                     player,
                     badgeMode,
                     fixture,
                     displayPoints,
+                    eliminated,
                   );
 
                   return (
@@ -305,7 +453,12 @@ export const PitchView = memo(function PitchView({
                       key={player.id}
                       type="button"
                       onClick={() => handlePlayerClick(player)}
-                      className={`group relative flex w-[80px] flex-col items-center transition-[transform,opacity] duration-150 ease-snappy sm:w-[102px] ${
+                      title={
+                        mode === "transferencias"
+                          ? `Quitar a ${player.name} del plantel`
+                          : player.name
+                      }
+                      className={`group relative flex ${cardWidthClass} flex-col items-center transition-[transform,opacity] duration-150 ease-snappy ${
                         mode === "preview"
                           ? "cursor-default"
                           : "hover:-translate-y-0.5"
@@ -322,13 +475,34 @@ export const PitchView = memo(function PitchView({
                         {isCaptain ? (
                           <span
                             title="Capitán (puntos x2)"
-                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--brand-navy)] bg-[var(--accent-gold-strong)] text-[12px] font-extrabold text-[var(--brand-navy)] shadow"
+                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-[var(--brand-navy)] bg-[var(--accent-gold-strong)] text-[11px] font-extrabold text-[var(--brand-navy)] shadow"
                           >
                             C
                           </span>
+                        ) : isViceCaptain ? (
+                          <span
+                            title="Vicecapitán (hereda x2 si el capitán no juega)"
+                            className="absolute -right-1 -top-1 z-10 flex h-5 w-5 items-center justify-center rounded-full border border-white bg-[var(--brand-navy)] text-[10px] font-extrabold text-white shadow"
+                          >
+                            VC
+                          </span>
                         ) : null}
 
-                        {isIncoming ? (
+                        {statusDot ? (
+                          <span
+                            title={statusDot.title}
+                            className={`absolute -bottom-0.5 -right-0.5 z-10 h-3 w-3 rounded-full border-2 border-white shadow ${statusDot.colorClass}`}
+                          />
+                        ) : null}
+
+                        {mode === "transferencias" ? (
+                          <span
+                            aria-hidden="true"
+                            className="absolute -left-1 -top-1 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--status-danger)] text-white opacity-85 shadow transition-opacity group-hover:opacity-100"
+                          >
+                            <X className="h-3 w-3" />
+                          </span>
+                        ) : isIncoming ? (
                           <span className="absolute -left-1.5 -top-1.5 z-10 rounded-full bg-[#0f8a52] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white shadow">
                             Nuevo
                           </span>
@@ -348,11 +522,11 @@ export const PitchView = memo(function PitchView({
                       </div>
 
                       <div className="mt-1.5 w-full overflow-hidden rounded-md shadow-[0_2px_6px_rgba(10,29,66,0.3)]">
-                        <div className="truncate bg-white px-1.5 py-0.5 text-center text-[13px] font-bold leading-tight text-[var(--text-primary)]">
+                        <div className="truncate bg-white px-1 py-0.5 text-center text-[12px] font-bold leading-tight text-[var(--text-primary)] sm:px-1.5 sm:text-[13px]">
                           {player.shortName}
                         </div>
                         <div
-                          className={`truncate px-1.5 py-0.5 text-center text-[13px] font-semibold leading-tight tabular-nums ${
+                          className={`truncate px-1 py-0.5 text-center text-[12px] font-semibold leading-tight tabular-nums sm:px-1.5 sm:text-[13px] ${
                             isCaptain && badgeMode === "puntos"
                               ? "bg-[var(--accent-gold-strong)] text-[var(--brand-navy)]"
                               : "bg-[var(--brand-navy)] text-white"
@@ -369,37 +543,39 @@ export const PitchView = memo(function PitchView({
           })}
         </div>
 
-        {/* Boton flotante inferior izquierdo para filtrar la caja inferior (como "Opponent" en UCL Fantasy) */}
-        <div className="absolute bottom-3 left-3 z-20">
+        {/* Boton flotante inferior izquierdo para filtrar la caja inferior */}
+        <div ref={filterMenuRef} className="absolute bottom-3 left-3 z-20">
           {filterMenuOpen ? (
             <div
               role="menu"
               aria-label="Dato mostrado debajo del jugador"
               className="mb-1.5 w-40 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-white py-1 shadow-xl"
             >
-              {(["rival", "fecha", "puntos", "precio"] as const).map((option) => {
-                const active = badgeMode === option;
-                return (
-                  <button
-                    key={option}
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={active}
-                    onClick={() => {
-                      setBadgeMode(option);
-                      setFilterMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center justify-between px-3 py-2 text-left text-[13.5px] font-semibold transition-[background-color,color] duration-150 ease-snappy ${
-                      active
-                        ? "bg-[var(--brand-navy)] text-white"
-                        : "text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]"
-                    }`}
-                  >
-                    <span>{BADGE_MODE_LABELS[option]}</span>
-                    {active ? <span className="text-xs">✓</span> : null}
-                  </button>
-                );
-              })}
+              {(["rival", "fecha", "puntos", "precio"] as const).map(
+                (option) => {
+                  const active = badgeMode === option;
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={active}
+                      onClick={() => {
+                        setBadgeMode(option);
+                        setFilterMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center justify-between px-3 py-2 text-left text-[13.5px] font-semibold transition-[background-color,color] duration-150 ease-snappy ${
+                        active
+                          ? "bg-[var(--brand-navy)] text-white"
+                          : "text-[var(--text-primary)] hover:bg-[var(--bg-canvas)]"
+                      }`}
+                    >
+                      <span>{BADGE_MODE_LABELS[option]}</span>
+                      {active ? <span className="text-xs">✓</span> : null}
+                    </button>
+                  );
+                },
+              )}
             </div>
           ) : null}
 
@@ -431,7 +607,9 @@ export const PitchView = memo(function PitchView({
                 <button
                   key={`bench-empty-${idx}`}
                   type="button"
-                  onClick={() => onFilterPosition?.(idx === 0 ? "POR" : "ALL")}
+                  onClick={() =>
+                    onFilterPosition?.(idx === 0 ? "POR" : "ALL")
+                  }
                   className="flex flex-col items-center rounded-xl border border-dashed border-[#9db8a6] bg-white/60 py-2 text-[13px] font-semibold text-[var(--text-muted)] transition-[border-color,color] duration-150 ease-snappy hover:border-[var(--brand-navy)] hover:text-[var(--text-primary)]"
                 >
                   <Plus className="h-4 w-4" />
@@ -442,6 +620,10 @@ export const PitchView = memo(function PitchView({
 
             const stat = liveStatsMap[player.id];
             const fixture = teamFixtureMap.get(player.teamCode);
+            const eliminated =
+              activeTeamCodes.size > 0 &&
+              !activeTeamCodes.has(player.teamCode);
+            const statusDot = getPlayerStatusIndicator(player, eliminated);
             const pts = calculatePlayerMatchPoints(stat, player.position, {
               allowOutsideBoxBonus,
             }).total;
@@ -456,55 +638,111 @@ export const PitchView = memo(function PitchView({
               badgeMode,
               fixture,
               pts,
+              eliminated,
             );
 
-            return (
-              <button
-                key={player.id}
-                type="button"
-                onClick={() => handlePlayerClick(player)}
-                className={`group relative flex flex-col items-center transition-[transform,opacity] duration-150 ease-snappy ${
-                  mode === "preview" ? "cursor-default" : "hover:-translate-y-0.5"
-                } ${
-                  subsMode &&
-                  selectedForSubId &&
-                  !isSelectedForSub &&
-                  !isEligibleForSub
-                    ? "opacity-55"
-                    : ""
-                }`}
-              >
-                <div className="relative">
-                  {isIncoming ? (
-                    <span className="absolute -left-1.5 -top-1.5 z-10 rounded-full bg-[#0f8a52] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white shadow">
-                      Nuevo
-                    </span>
-                  ) : null}
-                  <div
-                    className={`rounded-full transition-[box-shadow] duration-150 ease-snappy ${
-                      isSelectedForSub
-                        ? "ring-4 ring-[var(--accent-gold-strong)]"
-                        : isEligibleForSub
-                          ? "ring-4 ring-[var(--brand-navy)]"
-                          : ""
-                    }`}
-                  >
-                    <PlayerAvatar player={player} size="bench" />
-                  </div>
-                </div>
+            const canReorderFieldBench =
+              mode === "equipo" &&
+              !subsMode &&
+              !roundStarted &&
+              Boolean(onReorderBench) &&
+              !(firstBenchIsGk && idx === 0);
 
-                <div className="mt-1 w-full overflow-hidden rounded-md shadow-sm">
-                  <div className="truncate bg-white px-1 py-0.5 text-center text-[13px] font-bold leading-tight text-[var(--text-primary)]">
-                    {player.shortName}
+            const minReorderIdx = firstBenchIsGk ? 1 : 0;
+
+            return (
+              <div key={player.id} className="flex flex-col items-center">
+                <button
+                  type="button"
+                  onClick={() => handlePlayerClick(player)}
+                  title={
+                    mode === "transferencias"
+                      ? `Quitar a ${player.name} del banco`
+                      : player.name
+                  }
+                  className={`group relative flex w-full flex-col items-center transition-[transform,opacity] duration-150 ease-snappy ${
+                    mode === "preview" ? "cursor-default" : "hover:-translate-y-0.5"
+                  } ${
+                    subsMode &&
+                    selectedForSubId &&
+                    !isSelectedForSub &&
+                    !isEligibleForSub
+                      ? "opacity-55"
+                      : ""
+                  }`}
+                >
+                  <div className="relative">
+                    {mode === "transferencias" ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute -left-1 -top-1 z-10 flex h-4 w-4 items-center justify-center rounded-full bg-[var(--status-danger)] text-white opacity-85 shadow transition-opacity group-hover:opacity-100"
+                      >
+                        <X className="h-3 w-3" />
+                      </span>
+                    ) : isIncoming ? (
+                      <span className="absolute -left-1.5 -top-1.5 z-10 rounded-full bg-[#0f8a52] px-1.5 py-0.5 text-[11px] font-bold leading-none text-white shadow">
+                        Nuevo
+                      </span>
+                    ) : null}
+
+                    {statusDot ? (
+                      <span
+                        title={statusDot.title}
+                        className={`absolute -bottom-0.5 -right-0.5 z-10 h-3 w-3 rounded-full border-2 border-white shadow ${statusDot.colorClass}`}
+                      />
+                    ) : null}
+
+                    <div
+                      className={`rounded-full transition-[box-shadow] duration-150 ease-snappy ${
+                        isSelectedForSub
+                          ? "ring-4 ring-[var(--accent-gold-strong)]"
+                          : isEligibleForSub
+                            ? "ring-4 ring-[var(--brand-navy)]"
+                            : ""
+                      }`}
+                    >
+                      <PlayerAvatar player={player} size="bench" />
+                    </div>
                   </div>
-                  <div className="truncate bg-[var(--brand-navy)] px-1 py-0.5 text-center text-[13px] font-semibold leading-tight tabular-nums text-white">
-                    {bottomLabel}
+
+                  <div className="mt-1 w-full overflow-hidden rounded-md shadow-sm">
+                    <div className="truncate bg-white px-1 py-0.5 text-center text-[12px] font-bold leading-tight text-[var(--text-primary)] sm:text-[13px]">
+                      {player.shortName}
+                    </div>
+                    <div className="truncate bg-[var(--brand-navy)] px-1 py-0.5 text-center text-[12px] font-semibold leading-tight tabular-nums text-white sm:text-[13px]">
+                      {bottomLabel}
+                    </div>
                   </div>
+                </button>
+
+                <div className="mt-1 flex items-center gap-1">
+                  {canReorderFieldBench && idx > minReorderIdx ? (
+                    <button
+                      type="button"
+                      onClick={() => onReorderBench?.(idx, idx - 1)}
+                      aria-label={`Subir prioridad de ${player.shortName}`}
+                      title="Subir prioridad de sustitución automática"
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-white hover:text-[var(--brand-navy)]"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                  <span className="text-[12.5px] font-semibold text-[var(--text-muted)]">
+                    {slotLabel}
+                  </span>
+                  {canReorderFieldBench && idx < benchPlayers.length - 1 ? (
+                    <button
+                      type="button"
+                      onClick={() => onReorderBench?.(idx, idx + 1)}
+                      aria-label={`Bajar prioridad de ${player.shortName}`}
+                      title="Bajar prioridad de sustitución automática"
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-white hover:text-[var(--brand-navy)]"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
                 </div>
-                <span className="mt-1 text-[13px] font-semibold text-[var(--text-muted)]">
-                  {slotLabel}
-                </span>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -536,6 +774,11 @@ export const PitchView = memo(function PitchView({
                     {POSITION_LABELS[selectedPlayer.position]} ·{" "}
                     {selectedPlayer.price.toFixed(1)}M
                   </p>
+                  {selectedPlayer.status !== "disponible" ? (
+                    <p className="mt-0.5 text-[12.5px] font-semibold text-[var(--status-warning)]">
+                      Estado: {selectedPlayer.status.toUpperCase()}
+                    </p>
+                  ) : null}
                 </div>
               </div>
               <button
@@ -585,7 +828,16 @@ export const PitchView = memo(function PitchView({
               )}
             </div>
 
-            <div className="mt-5 space-y-3">
+            {roundStarted && !manager.manualActionLockedAutosubs ? (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--status-warning)]/35 bg-[#fef7e6] px-3 py-2 text-[12.5px] text-[var(--status-warning)]">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Aviso: realizar un cambio de capitán o una sustitución manual durante la jornada desactiva las sustituciones automáticas.
+                </span>
+              </div>
+            ) : null}
+
+            <div className="mt-4 space-y-3">
               {selectedIsStarter && onSelectCaptain ? (
                 <button
                   type="button"
@@ -603,6 +855,26 @@ export const PitchView = memo(function PitchView({
                     : selectedCaptainCheck.ok
                       ? "Designar como Capitán (x2)"
                       : selectedCaptainCheck.reason}
+                </button>
+              ) : null}
+
+              {selectedIsStarter &&
+              !roundStarted &&
+              onSelectViceCaptain &&
+              selectedPlayer.id !== manager.captainId ? (
+                <button
+                  type="button"
+                  disabled={selectedPlayer.id === manager.viceCaptainId}
+                  onClick={() => {
+                    onSelectViceCaptain(selectedPlayer.id);
+                    setSelectedPlayerId(null);
+                  }}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2 text-[13.5px] font-semibold text-[var(--brand-navy)] hover:border-[var(--brand-navy)] disabled:opacity-55"
+                >
+                  <ShieldAlert className="h-4 w-4" />
+                  {selectedPlayer.id === manager.viceCaptainId
+                    ? "Vicecapitán actual"
+                    : "Designar como Vicecapitán (hereda x2)"}
                 </button>
               ) : null}
 

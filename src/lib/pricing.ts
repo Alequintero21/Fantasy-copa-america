@@ -1,4 +1,4 @@
-import type { Position, TournamentStage } from "../types/fantasy.ts";
+import type { Position, TournamentStage } from "../types/fantasy";
 
 /**
  * Presupuesto base por fase segun reglas UEFA EURO Fantasy:
@@ -32,6 +32,10 @@ const PRICE_OVERRIDES: Record<string, number> = {
   "rodrygo-goes": 9.5,
   "christian-pulisic": 8.5,
   "alexis-mac-allister": 8.5,
+  "angel-di-maria": 8.5,
+  "enzo-fernandez": 8.0,
+  "raphinha": 9.0,
+  "manuel-ugarte": 7.0,
 };
 
 /**

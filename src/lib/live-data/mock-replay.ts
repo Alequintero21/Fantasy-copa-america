@@ -9,13 +9,21 @@ import type {
 
 interface ScriptedEvent {
   minute: number;
-  type: "goal" | "outside_goal" | "yellow" | "red" | "penalty_saved" | "penalty_missed";
+  type:
+    | "goal"
+    | "outside_goal"
+    | "own_goal"
+    | "yellow"
+    | "red"
+    | "penalty_saved"
+    | "penalty_missed";
   teamCode: string;
   scorerId: string;
   assistId?: string;
 }
 
 const SCRIPTED_EVENTS_BY_PAIR: Record<string, ScriptedEvent[]> = {
+  // Jornada 1
   "ARG-CAN": [
     { minute: 49, type: "goal", teamCode: "ARG", scorerId: "julian-alvarez", assistId: "alexis-mac-allister" },
     { minute: 88, type: "goal", teamCode: "ARG", scorerId: "lautaro-martinez", assistId: "lionel-messi" },
@@ -54,6 +62,125 @@ const SCRIPTED_EVENTS_BY_PAIR: Record<string, ScriptedEvent[]> = {
     { minute: 67, type: "yellow", teamCode: "BRA", scorerId: "eder-militao" },
     { minute: 78, type: "yellow", teamCode: "CRC", scorerId: "francisco-calvo" },
   ],
+
+  // Jornada 2
+  "PER-CAN": [
+    { minute: 59, type: "red", teamCode: "PER", scorerId: "carlos-zambrano" },
+    { minute: 74, type: "goal", teamCode: "CAN", scorerId: "jonathan-david", assistId: "alphonso-davies" },
+  ],
+  "CHI-ARG": [
+    { minute: 88, type: "goal", teamCode: "ARG", scorerId: "lautaro-martinez", assistId: "lionel-messi" },
+    { minute: 62, type: "yellow", teamCode: "CHI", scorerId: "gabriel-suazo" },
+  ],
+  "ECU-JAM": [
+    { minute: 13, type: "own_goal", teamCode: "ECU", scorerId: "piero-hincapie" },
+    { minute: 45, type: "outside_goal", teamCode: "ECU", scorerId: "kendry-paez" },
+    { minute: 54, type: "goal", teamCode: "JAM", scorerId: "michail-antonio" },
+    { minute: 90, type: "goal", teamCode: "ECU", scorerId: "moises-caicedo" },
+  ],
+  "VEN-MEX": [
+    { minute: 57, type: "goal", teamCode: "VEN", scorerId: "salomon-rondon", assistId: "jon-aramburu" },
+    { minute: 87, type: "penalty_saved", teamCode: "VEN", scorerId: "rafael-romo" },
+    { minute: 87, type: "penalty_missed", teamCode: "MEX", scorerId: "santiago-gimenez" },
+  ],
+  "PAN-USA": [
+    { minute: 18, type: "red", teamCode: "USA", scorerId: "weston-mckennie" },
+    { minute: 22, type: "outside_goal", teamCode: "USA", scorerId: "folarin-balogun" },
+    { minute: 83, type: "goal", teamCode: "PAN", scorerId: "jose-fajardo", assistId: "adalberto-carrasquilla" },
+  ],
+  "URU-BOL": [
+    { minute: 8, type: "goal", teamCode: "URU", scorerId: "facundo-pellistri", assistId: "ronald-araujo" },
+    { minute: 21, type: "goal", teamCode: "URU", scorerId: "darwin-nunez", assistId: "federico-valverde" },
+    { minute: 81, type: "outside_goal", teamCode: "URU", scorerId: "federico-valverde" },
+  ],
+  "COL-CRC": [
+    { minute: 31, type: "goal", teamCode: "COL", scorerId: "luis-diaz" },
+    { minute: 59, type: "goal", teamCode: "COL", scorerId: "davinson-sanchez", assistId: "jhon-arias" },
+    { minute: 62, type: "goal", teamCode: "COL", scorerId: "jhon-cordoba", assistId: "james-rodriguez" },
+  ],
+  "PAR-BRA": [
+    { minute: 35, type: "goal", teamCode: "BRA", scorerId: "vinicius-jr", assistId: "lucas-paqueta" },
+    { minute: 45, type: "goal", teamCode: "BRA", scorerId: "vinicius-jr" },
+    { minute: 48, type: "outside_goal", teamCode: "PAR", scorerId: "omar-alderete" },
+  ],
+
+  // Jornada 3
+  "ARG-PER": [
+    { minute: 47, type: "goal", teamCode: "ARG", scorerId: "lautaro-martinez", assistId: "angel-di-maria" },
+    { minute: 86, type: "goal", teamCode: "ARG", scorerId: "lautaro-martinez", assistId: "enzo-fernandez" },
+  ],
+  "CAN-CHI": [
+    { minute: 27, type: "yellow", teamCode: "CHI", scorerId: "rodrigo-echeverria" },
+    { minute: 70, type: "yellow", teamCode: "CAN", scorerId: "alistair-johnston" },
+  ],
+  "MEX-ECU": [
+    { minute: 50, type: "yellow", teamCode: "ECU", scorerId: "moises-caicedo" },
+    { minute: 75, type: "yellow", teamCode: "MEX", scorerId: "johan-vasquez" },
+  ],
+  "JAM-VEN": [
+    { minute: 49, type: "goal", teamCode: "VEN", scorerId: "eduard-bello", assistId: "jon-aramburu" },
+    { minute: 56, type: "goal", teamCode: "VEN", scorerId: "salomon-rondon", assistId: "yangel-herrera" },
+  ],
+  "USA-URU": [
+    { minute: 66, type: "goal", teamCode: "URU", scorerId: "mathias-olivera", assistId: "ronald-araujo" },
+    { minute: 45, type: "yellow", teamCode: "USA", scorerId: "chris-richards" },
+  ],
+  "BOL-PAN": [
+    { minute: 22, type: "goal", teamCode: "PAN", scorerId: "jose-fajardo" },
+    { minute: 69, type: "goal", teamCode: "BOL", scorerId: "ramiro-vaca" },
+    { minute: 79, type: "goal", teamCode: "PAN", scorerId: "michael-murillo", assistId: "edgar-barcenas" },
+  ],
+  "BRA-COL": [
+    { minute: 12, type: "outside_goal", teamCode: "BRA", scorerId: "raphinha" },
+    { minute: 45, type: "goal", teamCode: "COL", scorerId: "daniel-munoz", assistId: "jhon-cordoba" },
+  ],
+  "CRC-PAR": [
+    { minute: 7, type: "goal", teamCode: "CRC", scorerId: "manfred-ugalde", assistId: "joel-campbell" },
+    { minute: 55, type: "goal", teamCode: "PAR", scorerId: "julio-enciso" },
+  ],
+
+  // Cuartos (J4)
+  "ARG-ECU": [
+    { minute: 35, type: "goal", teamCode: "ARG", scorerId: "lisandro-martinez", assistId: "alexis-mac-allister" },
+    { minute: 62, type: "penalty_missed", teamCode: "ECU", scorerId: "enner-valencia" },
+    { minute: 90, type: "goal", teamCode: "ECU", scorerId: "kendry-paez" },
+  ],
+  "VEN-CAN": [
+    { minute: 13, type: "goal", teamCode: "CAN", scorerId: "jonathan-david" },
+    { minute: 64, type: "outside_goal", teamCode: "VEN", scorerId: "salomon-rondon" },
+  ],
+  "COL-PAN": [
+    { minute: 8, type: "goal", teamCode: "COL", scorerId: "jhon-cordoba", assistId: "james-rodriguez" },
+    { minute: 15, type: "goal", teamCode: "COL", scorerId: "james-rodriguez" },
+    { minute: 41, type: "goal", teamCode: "COL", scorerId: "luis-diaz", assistId: "james-rodriguez" },
+    { minute: 70, type: "goal", teamCode: "COL", scorerId: "richard-rios", assistId: "daniel-munoz" },
+  ],
+  "URU-BRA": [
+    { minute: 74, type: "red", teamCode: "URU", scorerId: "nahitan-nandez" },
+    { minute: 52, type: "yellow", teamCode: "BRA", scorerId: "joao-gomes" },
+  ],
+
+  // Semifinales (J5)
+  "5:ARG-CAN": [
+    { minute: 22, type: "goal", teamCode: "ARG", scorerId: "julian-alvarez", assistId: "rodrigo-de-paul" },
+    { minute: 51, type: "goal", teamCode: "ARG", scorerId: "lionel-messi", assistId: "enzo-fernandez" },
+  ],
+  "URU-COL": [
+    { minute: 39, type: "goal", teamCode: "COL", scorerId: "jefferson-lerma", assistId: "james-rodriguez" },
+    { minute: 45, type: "red", teamCode: "COL", scorerId: "daniel-munoz" },
+  ],
+
+  // Final y 3er Puesto (J6)
+  "CAN-URU": [
+    { minute: 8, type: "goal", teamCode: "URU", scorerId: "federico-valverde" },
+    { minute: 22, type: "goal", teamCode: "CAN", scorerId: "ismael-kone" },
+    { minute: 80, type: "goal", teamCode: "CAN", scorerId: "jonathan-david" },
+    { minute: 90, type: "goal", teamCode: "URU", scorerId: "luis-suarez", assistId: "jose-maria-gimenez" },
+  ],
+  "ARG-COL": [
+    { minute: 66, type: "yellow", teamCode: "ARG", scorerId: "alexis-mac-allister" },
+    { minute: 90, type: "goal", teamCode: "ARG", scorerId: "lautaro-martinez", assistId: "giovani-lo-celso" },
+  ],
 };
 
 const PLAYERS_BY_TEAM = new Map<string, Player[]>();
@@ -63,15 +190,21 @@ for (const player of PLAYERS) {
   PLAYERS_BY_TEAM.set(player.teamCode, list);
 }
 
-function createBaseStats(player: Player, fixtureId: string, minute: number): PlayerMatchStats {
+function createBaseStats(
+  player: Player,
+  fixtureId: string,
+  minute: number,
+): PlayerMatchStats {
+  const inactive = player.status === "lesionado" || player.status === "suspendido";
+  const effectiveMinute = inactive ? 0 : minute;
   const recFactor = player.position === "MED" || player.position === "DEF" ? 5 : 2;
-  const ballRecoveries = Math.floor((minute / 90) * recFactor);
-  const saves = player.position === "POR" ? Math.floor((minute / 90) * 4) : 0;
+  const ballRecoveries = Math.floor((effectiveMinute / 90) * recFactor);
+  const saves = player.position === "POR" ? Math.floor((effectiveMinute / 90) * 4) : 0;
 
   return {
     playerId: player.id,
     fixtureId,
-    minutes: minute,
+    minutes: effectiveMinute,
     goals: 0,
     goalsOutsideBox: 0,
     assists: 0,
@@ -88,7 +221,7 @@ function createBaseStats(player: Player, fixtureId: string, minute: number): Pla
     yellowCards: 0,
     redCard: 0,
     isMotm: false,
-    rating: 6.5,
+    rating: effectiveMinute > 0 ? 6.5 : undefined,
   };
 }
 
@@ -97,7 +230,10 @@ function buildSnapshotAtMinute(
   targetMinute: number,
 ): MatchFixture {
   const pairKey = `${fixture.homeTeam}-${fixture.awayTeam}`;
-  const script = SCRIPTED_EVENTS_BY_PAIR[pairKey] ?? [];
+  const script =
+    SCRIPTED_EVENTS_BY_PAIR[`${fixture.matchday}:${pairKey}`] ??
+    SCRIPTED_EVENTS_BY_PAIR[pairKey] ??
+    [];
   const homePlayers = PLAYERS_BY_TEAM.get(fixture.homeTeam) ?? [];
   const awayPlayers = PLAYERS_BY_TEAM.get(fixture.awayTeam) ?? [];
 
@@ -141,6 +277,63 @@ function buildSnapshotAtMinute(
       continue;
     }
 
+    if (ev.type === "penalty_saved" && stats[ev.scorerId]) {
+      stats[ev.scorerId].penaltiesSaved += 1;
+      stats[ev.scorerId].rating = (stats[ev.scorerId].rating ?? 6.5) + 1.0;
+      events.push({
+        id: `${fixture.id}-rep-${i}`,
+        minute: ev.minute,
+        type: "penalty_saved",
+        teamCode: ev.teamCode,
+        playerId: ev.scorerId,
+      });
+      continue;
+    }
+
+    if (ev.type === "penalty_missed" && stats[ev.scorerId]) {
+      stats[ev.scorerId].penaltiesMissed += 1;
+      events.push({
+        id: `${fixture.id}-rep-${i}`,
+        minute: ev.minute,
+        type: "penalty_missed",
+        teamCode: ev.teamCode,
+        playerId: ev.scorerId,
+      });
+      continue;
+    }
+
+    if (ev.type === "own_goal") {
+      const scoringTeam =
+        ev.teamCode === fixture.homeTeam ? fixture.awayTeam : fixture.homeTeam;
+      if (scoringTeam === fixture.homeTeam) homeScore += 1;
+      else awayScore += 1;
+
+      if (stats[ev.scorerId]) {
+        stats[ev.scorerId].ownGoals += 1;
+      }
+
+      const concedingPlayers = PLAYERS_BY_TEAM.get(ev.teamCode) ?? [];
+      for (const p of concedingPlayers) {
+        const s = stats[p.id];
+        if (!s || s.minutes === 0) continue;
+        const redMin = redAtMinute.get(p.id);
+        if (redMin !== undefined && ev.minute > redMin) {
+          s.goalsConcededAfterRed += 1;
+        } else {
+          s.goalsConceded += 1;
+        }
+      }
+
+      events.push({
+        id: `${fixture.id}-rep-${i}`,
+        minute: ev.minute,
+        type: "own_goal",
+        teamCode: ev.teamCode,
+        playerId: ev.scorerId,
+      });
+      continue;
+    }
+
     if (ev.type === "goal" || ev.type === "outside_goal") {
       if (ev.teamCode === fixture.homeTeam) homeScore += 1;
       else awayScore += 1;
@@ -163,7 +356,7 @@ function buildSnapshotAtMinute(
       const concedingPlayers = PLAYERS_BY_TEAM.get(concedingTeam) ?? [];
       for (const p of concedingPlayers) {
         const s = stats[p.id];
-        if (!s) continue;
+        if (!s || s.minutes === 0) continue;
         const redMin = redAtMinute.get(p.id);
         if (redMin !== undefined && ev.minute > redMin) {
           s.goalsConcededAfterRed += 1;
@@ -193,14 +386,16 @@ function buildSnapshotAtMinute(
   for (const p of [...homePlayers, ...awayPlayers]) {
     const s = stats[p.id];
     const teamConceded = p.teamCode === fixture.homeTeam ? awayScore : homeScore;
-    if (s.minutes >= 60 && teamConceded === 0) {
+    if (s.minutes >= 60 && teamConceded === 0 && s.goalsConcededAfterRed === 0) {
       s.cleanSheet = true;
       s.rating = (s.rating ?? 6.5) + 0.7;
     }
-    const ratingVal = s.rating ?? 6.5;
-    if (ratingVal > bestScore) {
-      bestScore = ratingVal;
-      bestPlayerId = p.id;
+    if (s.minutes > 0) {
+      const ratingVal = s.rating ?? 6.5;
+      if (ratingVal > bestScore) {
+        bestScore = ratingVal;
+        bestPlayerId = p.id;
+      }
     }
   }
 
@@ -208,12 +403,17 @@ function buildSnapshotAtMinute(
     stats[bestPlayerId].isMotm = true;
   }
 
-  // Conservar goles fuera de area / MOTM si fueron editados manualmente
-  if (fixture.motmLockedByOverride) {
-    for (const [pid, prev] of Object.entries(fixture.playerStats)) {
-      if (stats[pid] && prev.isMotm) {
-        stats[pid].isMotm = true;
-      }
+  // Conservar MOTM y goles fuera de area editados manualmente
+  for (const [pid, prev] of Object.entries(fixture.playerStats)) {
+    if (!stats[pid]) continue;
+    if (fixture.motmLockedByOverride && prev.isMotm) {
+      stats[pid].isMotm = true;
+    }
+    if (prev.goals === stats[pid].goals && prev.goals > 0) {
+      stats[pid].goalsOutsideBox = Math.min(
+        stats[pid].goals,
+        prev.goalsOutsideBox,
+      );
     }
   }
 
@@ -277,6 +477,7 @@ export function resetReplayCurrentMatchday(league: LeagueState): LeagueState {
     minute: 0,
     homeScore: 0,
     awayScore: 0,
+    wentToExtraTime: false,
     motmLockedByOverride: false,
     events: [],
     playerStats: {},

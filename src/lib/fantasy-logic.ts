@@ -43,6 +43,32 @@ export interface SquadMetrics {
 
 const roundMoney = (value: number): number => Math.round(value * 10) / 10;
 
+export function normalizeSearchText(value: string): string {
+  return value
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, "")
+    .trim();
+}
+
+export function getActiveTeamCodes(fixtures: MatchFixture[]): Set<string> {
+  const codes = new Set<string>();
+  for (const f of fixtures) {
+    codes.add(f.homeTeam);
+    codes.add(f.awayTeam);
+  }
+  return codes;
+}
+
+export function isPlayerEliminated(
+  player: Player,
+  fixtures: MatchFixture[],
+): boolean {
+  if (fixtures.length === 0) return false;
+  return !getActiveTeamCodes(fixtures).has(player.teamCode);
+}
+
 export function getStageForMatchday(matchday: number): TournamentStage {
   if (matchday <= 3) return "grupos";
   if (matchday === 4) return "cuartos";
@@ -74,7 +100,12 @@ export function getTeamFixtureMap(
 }
 
 export function hasMatchdayStarted(fixtures: MatchFixture[]): boolean {
-  return fixtures.some((f) => f.status !== "proximo");
+  return fixtures.some(
+    (f) =>
+      f.status === "en_vivo" ||
+      f.status === "finalizado" ||
+      f.status === "suspendido",
+  );
 }
 
 export function calculatePlayerMatchPoints(
@@ -121,24 +152,25 @@ export function calculatePlayerMatchPoints(
     });
   }
 
-  // Porteria a cero (POR/DEF con 60+ min)
+  // Porteria a cero (POR/DEF con 60+ min y 0 goles recibidos, incluyendo post-roja)
+  const totalConceded = stats.goalsConceded + stats.goalsConcededAfterRed;
   if (
     (position === "POR" || position === "DEF") &&
     stats.minutes >= 60 &&
     stats.cleanSheet &&
-    stats.goalsConceded === 0
+    totalConceded === 0
   ) {
     breakdown.push({ label: "Portería a cero", points: 4 });
   }
 
-  // Atajadas (POR: +1 cada 3)
-  if (position === "POR" && stats.saves >= 3) {
+  // Atajadas (+1 cada 3; aplica tambien si un jugador de campo termina en el arco)
+  if (stats.saves >= 3) {
     const savePts = Math.floor(stats.saves / 3);
     breakdown.push({ label: `${stats.saves} atajadas`, points: savePts });
   }
 
   // Penales
-  if (position === "POR" && stats.penaltiesSaved > 0) {
+  if (stats.penaltiesSaved > 0) {
     breakdown.push({
       label: `Penal atajado (x${stats.penaltiesSaved})`,
       points: stats.penaltiesSaved * 5,
@@ -173,7 +205,6 @@ export function calculatePlayerMatchPoints(
   }
 
   // Goles recibidos (POR/DEF: -1 cada 2, incluye recibidos tras tarjeta roja)
-  const totalConceded = stats.goalsConceded + stats.goalsConcededAfterRed;
   if ((position === "POR" || position === "DEF") && totalConceded >= 2) {
     const concededPts = -Math.floor(totalConceded / 2);
     breakdown.push({
@@ -190,15 +221,16 @@ export function calculatePlayerMatchPoints(
     });
   }
 
-  // Tarjetas
-  if (stats.yellowCards > 0) {
+  // Tarjetas (doble amarilla -> roja equivale a -3 totales, sin acumular amarillas)
+  if (stats.redCard > 0) {
+    const label =
+      stats.yellowCards >= 2 ? "Tarjeta roja (doble amarilla)" : "Tarjeta roja";
+    breakdown.push({ label, points: -3 * stats.redCard });
+  } else if (stats.yellowCards > 0) {
     breakdown.push({
       label: `Tarjeta amarilla (x${stats.yellowCards})`,
       points: -stats.yellowCards,
     });
-  }
-  if (stats.redCard > 0) {
-    breakdown.push({ label: "Tarjeta roja", points: -3 * stats.redCard });
   }
 
   // Jugador del partido
@@ -411,7 +443,15 @@ export function evaluateSwapEligibility(
   const starterFixture = teamFixtureMap.get(starterPlayer.teamCode);
   const benchFixture = teamFixtureMap.get(benchPlayer.teamCode);
 
-  if (benchFixture && benchFixture.status !== "proximo") {
+  if (!benchFixture) {
+    return {
+      ok: false,
+      isMidMatchday: true,
+      reason: `${benchPlayer.shortName} pertenece a una selección eliminada`,
+    };
+  }
+
+  if (benchFixture.status !== "proximo") {
     return {
       ok: false,
       isMidMatchday: true,
@@ -419,7 +459,10 @@ export function evaluateSwapEligibility(
     };
   }
 
-  if (starterFixture && starterFixture.status === "en_vivo") {
+  if (
+    starterFixture &&
+    (starterFixture.status === "en_vivo" || starterFixture.status === "suspendido")
+  ) {
     return {
       ok: false,
       isMidMatchday: true,
@@ -457,9 +500,12 @@ export function swapStarterWithBench(
   nextStarters[starterIdx] = benchId;
   nextBench[benchIdx] = starterId;
 
-  let nextCaptainId = manager.captainId;
-  if (manager.captainId === starterId) {
-    nextCaptainId = benchId;
+  const captainMoved = manager.captainId === starterId;
+  const nextCaptainId = captainMoved ? benchId : manager.captainId;
+  let nextViceCaptainId =
+    manager.viceCaptainId === starterId ? null : manager.viceCaptainId ?? null;
+  if (nextViceCaptainId && nextViceCaptainId === nextCaptainId) {
+    nextViceCaptainId = null;
   }
 
   return {
@@ -470,6 +516,11 @@ export function swapStarterWithBench(
       starterIds: nextStarters,
       benchIds: nextBench,
       captainId: nextCaptainId,
+      viceCaptainId: nextViceCaptainId,
+      captainSwitchesThisRound:
+        check.isMidMatchday && captainMoved
+          ? manager.captainSwitchesThisRound + 1
+          : manager.captainSwitchesThisRound,
       manualActionLockedAutosubs: check.isMidMatchday
         ? true
         : manager.manualActionLockedAutosubs,
@@ -506,7 +557,14 @@ export function evaluateCaptainSwitch(
 
   const teamFixtureMap = getTeamFixtureMap(fixtures);
   const newCapFixture = teamFixtureMap.get(newCaptain.teamCode);
-  if (newCapFixture && newCapFixture.status !== "proximo") {
+  if (!newCapFixture) {
+    return {
+      ok: false,
+      isMidMatchday: true,
+      reason: `${newCaptain.shortName} pertenece a una selección eliminada`,
+    };
+  }
+  if (newCapFixture.status !== "proximo") {
     return {
       ok: false,
       isMidMatchday: true,
@@ -519,11 +577,22 @@ export function evaluateCaptainSwitch(
     const oldCapFixture = oldCaptain
       ? teamFixtureMap.get(oldCaptain.teamCode)
       : undefined;
-    if (oldCapFixture?.status === "en_vivo") {
+    if (
+      oldCapFixture &&
+      (oldCapFixture.status === "en_vivo" || oldCapFixture.status === "suspendido")
+    ) {
       return {
         ok: false,
         isMidMatchday: true,
         reason: "Espera a que termine el partido de tu capitán actual",
+      };
+    }
+    const oldCapStats = oldCapFixture?.playerStats[manager.captainId];
+    if (oldCapStats && oldCapStats.redCard > 0) {
+      return {
+        ok: false,
+        isMidMatchday: true,
+        reason: `No puedes quitar la capitanía a ${oldCaptain?.shortName ?? "tu capitán"} porque recibió tarjeta roja`,
       };
     }
   }
@@ -541,11 +610,22 @@ export function switchCaptain(
     return { ok: false, manager, reason: check.reason };
   }
 
+  let nextViceCaptainId = manager.viceCaptainId ?? null;
+  if (nextViceCaptainId === newCaptainId) {
+    nextViceCaptainId =
+      !check.isMidMatchday &&
+      manager.captainId &&
+      manager.starterIds.includes(manager.captainId)
+        ? manager.captainId
+        : null;
+  }
+
   return {
     ok: true,
     manager: {
       ...manager,
       captainId: newCaptainId,
+      viceCaptainId: nextViceCaptainId,
       captainSwitchesThisRound: check.isMidMatchday
         ? manager.captainSwitchesThisRound + 1
         : manager.captainSwitchesThisRound,
@@ -554,6 +634,93 @@ export function switchCaptain(
         : manager.manualActionLockedAutosubs,
     },
   };
+}
+
+export function setViceCaptain(
+  manager: ManagerTeam,
+  playerId: string,
+  fixtures: MatchFixture[],
+): { ok: boolean; manager: ManagerTeam; reason?: string } {
+  if (hasMatchdayStarted(fixtures)) {
+    return {
+      ok: false,
+      manager,
+      reason: "El vicecapitán solo puede elegirse antes de que inicie la jornada.",
+    };
+  }
+  if (!manager.starterIds.includes(playerId)) {
+    return {
+      ok: false,
+      manager,
+      reason: "Solo un titular del XI puede ser vicecapitán.",
+    };
+  }
+  if (manager.captainId === playerId) {
+    return {
+      ok: false,
+      manager,
+      reason: "El vicecapitán debe ser distinto del capitán.",
+    };
+  }
+
+  return {
+    ok: true,
+    manager: {
+      ...manager,
+      viceCaptainId: playerId,
+    },
+  };
+}
+
+export function reorderBench(
+  manager: ManagerTeam,
+  fromIndex: number,
+  toIndex: number,
+  fixtures: MatchFixture[],
+): { ok: boolean; manager: ManagerTeam; reason?: string } {
+  if (hasMatchdayStarted(fixtures)) {
+    return {
+      ok: false,
+      manager,
+      reason: "El orden del banco solo puede ajustarse antes de iniciar la jornada.",
+    };
+  }
+
+  if (
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= manager.benchIds.length ||
+    toIndex >= manager.benchIds.length ||
+    fromIndex === toIndex
+  ) {
+    return { ok: false, manager, reason: "Índice de suplente inválido." };
+  }
+
+  const firstIsGk = PLAYER_MAP.get(manager.benchIds[0])?.position === "POR";
+  if (firstIsGk && (fromIndex === 0 || toIndex === 0)) {
+    return {
+      ok: false,
+      manager,
+      reason: "El portero suplente permanece primero en el banco.",
+    };
+  }
+
+  const nextBench = [...manager.benchIds];
+  const [moved] = nextBench.splice(fromIndex, 1);
+  nextBench.splice(toIndex, 0, moved);
+
+  return {
+    ok: true,
+    manager: {
+      ...manager,
+      benchIds: nextBench,
+    },
+  };
+}
+
+function didPlayerParticipate(stats: PlayerMatchStats | undefined): boolean {
+  if (!stats) return false;
+  return stats.minutes > 0 || stats.yellowCards > 0 || stats.redCard > 0;
 }
 
 export function applyAutoSubstitutions(
@@ -572,8 +739,7 @@ export function applyAutoSubstitutions(
   for (let i = 0; i < nextStarters.length; i += 1) {
     const starterId = nextStarters[i];
     const starterStats = liveStats[starterId];
-    const starterMinutes = starterStats?.minutes ?? 0;
-    if (starterMinutes > 0) continue;
+    if (didPlayerParticipate(starterStats)) continue;
 
     const starterPlayer = PLAYER_MAP.get(starterId);
     if (!starterPlayer) continue;
@@ -603,11 +769,25 @@ export function applyAutoSubstitutions(
     }
   }
 
+  // Herencia de Vicecapitan si el capitan no sumo minutos ni tarjetas
+  let nextCaptainId = manager.captainId;
+  if (nextCaptainId) {
+    const capStats = liveStats[nextCaptainId];
+    if (!didPlayerParticipate(capStats)) {
+      const viceId = manager.viceCaptainId ?? null;
+      const viceMinutes = viceId ? liveStats[viceId]?.minutes ?? 0 : 0;
+      if (viceId && nextStarters.includes(viceId) && viceMinutes > 0) {
+        nextCaptainId = viceId;
+      }
+    }
+  }
+
   return {
     ...manager,
     formation: nextFormation,
     starterIds: nextStarters,
     benchIds: nextBench,
+    captainId: nextCaptainId,
   };
 }
 
@@ -616,6 +796,7 @@ function estimateMinRemainingCost15(
   countByPosition: Record<Position, number>,
   countByTeam: Record<string, number>,
   stage: TournamentStage,
+  activeTeamCodes?: ReadonlySet<string>,
 ): number | null {
   const maxPerTeam = MAX_PER_TEAM_BY_STAGE[stage];
   const localUsed = new Set(usedIds);
@@ -628,7 +809,12 @@ function estimateMinRemainingCost15(
     if (needed <= 0) continue;
 
     const candidates = PLAYERS.filter(
-      (p) => p.position === pos && p.status !== "lesionado" && !localUsed.has(p.id),
+      (p) =>
+        p.position === pos &&
+        p.status !== "lesionado" &&
+        p.status !== "suspendido" &&
+        !localUsed.has(p.id) &&
+        (!activeTeamCodes || activeTeamCodes.size === 0 || activeTeamCodes.has(p.teamCode)),
     ).toSorted((a, b) => a.price - b.price);
 
     let picked = 0;
@@ -651,18 +837,29 @@ export function autoCompleteSquad15(
   formation: FormationKey,
   stage: TournamentStage,
   activeChip: ChipType | null,
+  activeTeamCodes?: ReadonlySet<string>,
 ): {
   starterIds: string[];
   benchIds: string[];
   formation: FormationKey;
   captainId: string | null;
+  viceCaptainId: string | null;
+  incompleteReason?: string;
 } {
   const uniqueIds = Array.from(new Set(currentIds)).filter((id) =>
     PLAYER_MAP.has(id),
   );
-  const pool = PLAYERS.filter((p) => p.status !== "lesionado").toSorted(
-    (a, b) => b.form - a.form || b.baselinePoints - a.baselinePoints || a.price - b.price,
-  );
+  const hasActiveFilter = Boolean(activeTeamCodes && activeTeamCodes.size > 0);
+  const pool = PLAYERS.filter(
+    (p) => p.status !== "lesionado" && p.status !== "suspendido",
+  ).toSorted((a, b) => {
+    if (hasActiveFilter) {
+      const aActive = activeTeamCodes!.has(a.teamCode) ? 1 : 0;
+      const bActive = activeTeamCodes!.has(b.teamCode) ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+    }
+    return b.form - a.form || b.baselinePoints - a.baselinePoints || a.price - b.price;
+  });
 
   const nextIds = [...uniqueIds];
   const positions: Position[] = ["POR", "DEF", "MED", "DEL"];
@@ -681,31 +878,40 @@ export function autoCompleteSquad15(
         activeChip,
       );
 
-      const candidate = pool.find((player) => {
-        if (player.position !== pos) return false;
-        const valid = canAddPlayerToSquad(metrics, player, stage, activeChip);
-        if (!valid.ok) return false;
-        if (activeChip === "limitless") return true;
+      const findCandidate = (restrictToActive: boolean) =>
+        pool.find((player) => {
+          if (player.position !== pos) return false;
+          if (restrictToActive && hasActiveFilter && !activeTeamCodes!.has(player.teamCode)) {
+            return false;
+          }
+          const valid = canAddPlayerToSquad(metrics, player, stage, activeChip);
+          if (!valid.ok) return false;
+          if (activeChip === "limitless") return true;
 
-        const nextUsed = new Set(metrics.squadIdSet);
-        nextUsed.add(player.id);
-        const nextPos = {
-          ...metrics.countByPosition,
-          [player.position]: metrics.countByPosition[player.position] + 1,
-        };
-        const nextTeam = {
-          ...metrics.countByTeam,
-          [player.teamCode]: (metrics.countByTeam[player.teamCode] ?? 0) + 1,
-        };
-        const minRest = estimateMinRemainingCost15(
-          nextUsed,
-          nextPos,
-          nextTeam,
-          stage,
-        );
-        if (minRest === null) return false;
-        return roundMoney(metrics.remainingBudget - player.price) + 1e-6 >= minRest;
-      });
+          const nextUsed = new Set(metrics.squadIdSet);
+          nextUsed.add(player.id);
+          const nextPos = {
+            ...metrics.countByPosition,
+            [player.position]: metrics.countByPosition[player.position] + 1,
+          };
+          const nextTeam = {
+            ...metrics.countByTeam,
+            [player.teamCode]: (metrics.countByTeam[player.teamCode] ?? 0) + 1,
+          };
+          const minRest = estimateMinRemainingCost15(
+            nextUsed,
+            nextPos,
+            nextTeam,
+            stage,
+            restrictToActive ? activeTeamCodes : undefined,
+          );
+          if (minRest === null) return false;
+          return roundMoney(metrics.remainingBudget - player.price) + 1e-6 >= minRest;
+        });
+
+      const candidate =
+        (hasActiveFilter ? findCandidate(true) : undefined) ??
+        findCandidate(false);
 
       if (!candidate) break;
       nextIds.push(candidate.id);
@@ -713,16 +919,23 @@ export function autoCompleteSquad15(
   }
 
   const arranged = arrangeSquadIntoFormation(nextIds, formation);
-  const bestCaptain = arranged.starterIds
+  const sortedStarters = arranged.starterIds
     .map((id) => PLAYER_MAP.get(id))
     .filter((p): p is Player => Boolean(p))
-    .toSorted((a, b) => b.baselinePoints - a.baselinePoints)[0];
+    .toSorted((a, b) => b.baselinePoints - a.baselinePoints);
+
+  const incompleteReason =
+    nextIds.length < SQUAD_SIZE
+      ? `No se pudo completar el plantel (${nextIds.length}/${SQUAD_SIZE}) con el presupuesto o cupos disponibles.`
+      : undefined;
 
   return {
     starterIds: arranged.starterIds,
     benchIds: arranged.benchIds,
     formation,
-    captainId: bestCaptain?.id ?? null,
+    captainId: sortedStarters[0]?.id ?? null,
+    viceCaptainId: sortedStarters[1]?.id ?? null,
+    incompleteReason,
   };
 }
 
@@ -829,6 +1042,14 @@ export function activateManagerChip(
   chip: ChipType,
   league: LeagueState,
 ): { ok: boolean; manager: ManagerTeam; reason?: string } {
+  if (league.tournamentCompleted) {
+    return {
+      ok: false,
+      manager,
+      reason: "El torneo ya finalizó.",
+    };
+  }
+
   if (hasMatchdayStarted(league.fixtures)) {
     return {
       ok: false,
@@ -839,6 +1060,26 @@ export function activateManagerChip(
 
   if (manager.chips.activeChip === chip) {
     return { ok: false, manager, reason: "Ese comodín ya está activo en esta jornada." };
+  }
+
+  if (manager.chips.activeChip !== null) {
+    return {
+      ok: false,
+      manager,
+      reason: "Solo puedes activar un comodín por jornada.",
+    };
+  }
+
+  if (
+    chip === "wildcard" &&
+    FREE_TRANSFERS_BY_MATCHDAY[league.currentMatchday] === "unlimited"
+  ) {
+    return {
+      ok: false,
+      manager,
+      reason:
+        "Ya tienes transferencias ilimitadas gratis en esta jornada; guarda tu Wildcard para otra fecha.",
+    };
   }
 
   if (chip === "wildcard" && manager.chips.wildcardUsedMatchday !== null) {
@@ -877,7 +1118,10 @@ export function activateManagerChip(
   };
 }
 
-function buildNextMatchdayFixtures(nextMatchday: number): MatchFixture[] {
+export function buildNextMatchdayFixtures(
+  nextMatchday: number,
+  includeThirdPlace = true,
+): MatchFixture[] {
   const stage = getStageForMatchday(nextMatchday);
   if (nextMatchday === 2) {
     return [
@@ -923,15 +1167,55 @@ function buildNextMatchdayFixtures(nextMatchday: number): MatchFixture[] {
     ];
   }
 
-  return [
-    { id: "j6-final", matchday: 6, daySlot: 1, stage: "final", homeTeam: "ARG", awayTeam: "COL", homeScore: 0, awayScore: 0, minute: 0, kickoffLabel: "Gran Final", stadium: "Hard Rock Stadium", status: "proximo", events: [], playerStats: {} },
-  ];
+  const finalFixtures: MatchFixture[] = [];
+  if (includeThirdPlace) {
+    finalFixtures.push({
+      id: "j6-third",
+      matchday: 6,
+      daySlot: 1,
+      stage: "final",
+      homeTeam: "CAN",
+      awayTeam: "URU",
+      homeScore: 0,
+      awayScore: 0,
+      minute: 0,
+      kickoffLabel: "3er Puesto · 21:00",
+      stadium: "Bank of America Stadium",
+      status: "proximo",
+      isThirdPlace: true,
+      events: [],
+      playerStats: {},
+    });
+  }
+  finalFixtures.push({
+    id: "j6-final",
+    matchday: 6,
+    daySlot: 1,
+    stage: "final",
+    homeTeam: "ARG",
+    awayTeam: "COL",
+    homeScore: 0,
+    awayScore: 0,
+    minute: 0,
+    kickoffLabel: "Gran Final",
+    stadium: "Hard Rock Stadium",
+    status: "proximo",
+    events: [],
+    playerStats: {},
+  });
+  return finalFixtures;
 }
 
 export function finalizeMatchday(league: LeagueState): LeagueState {
+  if (league.tournamentCompleted) {
+    return league;
+  }
+
   const liveStats = buildLivePlayerStatsMap(league.fixtures);
-  const nextMatchday = Math.min(6, league.currentMatchday + 1);
+  const isFinalMatchday = league.currentMatchday >= 6;
+  const nextMatchday = isFinalMatchday ? 6 : league.currentMatchday + 1;
   const nextStage = getStageForMatchday(nextMatchday);
+  const prevRule = FREE_TRANSFERS_BY_MATCHDAY[league.currentMatchday];
 
   const updatedManagers: ManagerTeam[] = league.managers.map((rawManager) => {
     const afterSubs = applyAutoSubstitutions(rawManager, league.fixtures);
@@ -968,9 +1252,15 @@ export function finalizeMatchday(league: LeagueState): LeagueState {
     // Calcular transferencias gratis para la siguiente jornada (regla EURO)
     const rule = FREE_TRANSFERS_BY_MATCHDAY[nextMatchday] ?? 2;
     let nextFreeTransfers: number;
-    if (rule === "unlimited") {
+    if (isFinalMatchday) {
+      nextFreeTransfers = 0;
+    } else if (rule === "unlimited") {
       nextFreeTransfers = 99;
-    } else if (nextStage === "grupos" && afterSubs.chips.activeChip === null) {
+    } else if (
+      prevRule !== "unlimited" &&
+      nextStage === "grupos" &&
+      afterSubs.chips.activeChip === null
+    ) {
       const unused = Math.max(0, afterSubs.freeTransfers - afterSubs.transfersMadeThisRound);
       nextFreeTransfers = rule + Math.min(1, unused);
     } else {
@@ -1004,13 +1294,25 @@ export function finalizeMatchday(league: LeagueState): LeagueState {
     };
   });
 
+  if (isFinalMatchday) {
+    return {
+      ...league,
+      tournamentCompleted: true,
+      managers: updatedManagers,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
   return {
     ...league,
     currentMatchday: nextMatchday,
     currentDaySlot: 1,
     stage: nextStage,
     managers: updatedManagers,
-    fixtures: buildNextMatchdayFixtures(nextMatchday),
+    fixtures: buildNextMatchdayFixtures(
+      nextMatchday,
+      league.includeThirdPlace ?? true,
+    ),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -1082,7 +1384,9 @@ export function evaluateTransferDraft(
   const projectedTotalHits = extraTotal * 4;
 
   let errorReason: string | undefined;
-  if (hasMatchdayStarted(league.fixtures)) {
+  if (league.tournamentCompleted) {
+    errorReason = "El torneo ya finalizó.";
+  } else if (hasMatchdayStarted(league.fixtures)) {
     errorReason = "Mercado cerrado durante la jornada en curso.";
   } else if (!isComplete15) {
     errorReason = `Completa los ${SQUAD_SIZE} jugadores del plantel (${draftSet.size}/${SQUAD_SIZE}).`;
@@ -1126,12 +1430,89 @@ export function evaluateTransferDraft(
   };
 }
 
+export function rebalanceDraftFormation(
+  starterIds: string[],
+  benchIds: string[],
+): { starterIds: string[]; benchIds: string[]; formation: FormationKey } | null {
+  const allIds = [...starterIds, ...benchIds];
+  if (allIds.length !== SQUAD_SIZE) return null;
+
+  const currentStarterSet = new Set(starterIds);
+  const players = allIds
+    .map((id) => PLAYER_MAP.get(id))
+    .filter((p): p is Player => Boolean(p));
+  if (players.length !== SQUAD_SIZE) return null;
+
+  let bestArrangement: {
+    starterIds: string[];
+    benchIds: string[];
+    formation: FormationKey;
+    keptStarters: number;
+  } | null = null;
+
+  for (const formation of FORMATION_KEYS) {
+    const limits = FORMATIONS[formation];
+    const prioritized = players.toSorted((a, b) => {
+      const aKept = currentStarterSet.has(a.id) ? 1 : 0;
+      const bKept = currentStarterSet.has(b.id) ? 1 : 0;
+      if (aKept !== bKept) return bKept - aKept;
+      return b.form - a.form || b.price - a.price;
+    });
+
+    const nextStarters: string[] = [];
+    const nextBench: string[] = [];
+    const picked: Record<Position, number> = { POR: 0, DEF: 0, MED: 0, DEL: 0 };
+
+    for (const p of prioritized) {
+      if (picked[p.position] < limits[p.position]) {
+        picked[p.position] += 1;
+        nextStarters.push(p.id);
+      } else {
+        nextBench.push(p.id);
+      }
+    }
+
+    if (nextStarters.length !== 11 || !inferValidFormation(nextStarters)) {
+      continue;
+    }
+
+    const orderedBench = nextBench.toSorted((aId, bId) => {
+      const aPos = PLAYER_MAP.get(aId)?.position;
+      const bPos = PLAYER_MAP.get(bId)?.position;
+      if (aPos === "POR" && bPos !== "POR") return -1;
+      if (aPos !== "POR" && bPos === "POR") return 1;
+      return 0;
+    });
+
+    const keptStarters = nextStarters.filter((id) =>
+      currentStarterSet.has(id),
+    ).length;
+
+    if (!bestArrangement || keptStarters > bestArrangement.keptStarters) {
+      bestArrangement = {
+        starterIds: nextStarters,
+        benchIds: orderedBench,
+        formation,
+        keptStarters,
+      };
+    }
+  }
+
+  if (!bestArrangement) return null;
+  return {
+    starterIds: bestArrangement.starterIds,
+    benchIds: bestArrangement.benchIds,
+    formation: bestArrangement.formation,
+  };
+}
+
 export function commitTransferDraft(
   original: ManagerTeam,
   draftStarterIds: string[],
   draftBenchIds: string[],
   draftCaptainId: string | null,
   league: LeagueState,
+  draftViceCaptainId?: string | null,
 ): { ok: boolean; manager: ManagerTeam; reason?: string } {
   const evalRes = evaluateTransferDraft(
     original,
@@ -1152,6 +1533,17 @@ export function commitTransferDraft(
       ? draftCaptainId
       : draftStarterIds[0] ?? null;
 
+  const candidateVice =
+    draftViceCaptainId !== undefined
+      ? draftViceCaptainId
+      : original.viceCaptainId ?? null;
+  const nextViceCaptainId =
+    candidateVice &&
+    candidateVice !== nextCaptainId &&
+    draftStarterIds.includes(candidateVice)
+      ? candidateVice
+      : draftStarterIds.find((id) => id !== nextCaptainId) ?? null;
+
   return {
     ok: true,
     manager: {
@@ -1160,6 +1552,7 @@ export function commitTransferDraft(
       starterIds: [...draftStarterIds],
       benchIds: [...draftBenchIds],
       captainId: nextCaptainId,
+      viceCaptainId: nextViceCaptainId,
       transfersMadeThisRound: original.transfersMadeThisRound + evalRes.transferCount,
       transferHitsPoints: evalRes.projectedTotalHits,
     },

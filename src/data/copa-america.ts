@@ -256,13 +256,18 @@ function makePlayer(seed: SeedPlayerInput): Player {
 
 const PLAYER_SEEDS: SeedPlayerInput[] = [
   // ======================== GRUPO A ========================
-  // ARG (7)
+  // ARG (14)
   { id: "emiliano-martinez", name: "Emiliano Martínez", shortName: "E. Martínez", teamCode: "ARG", position: "POR", tier: 1, form: 8.6, baselinePoints: 18, apiFootballId: 19599 },
+  { id: "franco-armani", name: "Franco Armani", shortName: "F. Armani", teamCode: "ARG", position: "POR", tier: 4, form: 6.6, baselinePoints: 9, apiFootballId: 2442 },
   { id: "cristian-romero", name: "Cristian Romero", shortName: "C. Romero", teamCode: "ARG", position: "DEF", tier: 1, form: 8.4, baselinePoints: 17, apiFootballId: 30776 },
   { id: "lisandro-martinez", name: "Lisandro Martínez", shortName: "L. Martínez", teamCode: "ARG", position: "DEF", tier: 2, form: 7.9, baselinePoints: 14, apiFootballId: 2467 },
   { id: "nahuel-molina", name: "Nahuel Molina", shortName: "N. Molina", teamCode: "ARG", position: "DEF", tier: 2, form: 7.4, baselinePoints: 12 },
+  { id: "nicolas-tagliafico", name: "Nicolás Tagliafico", shortName: "N. Tagliafico", teamCode: "ARG", position: "DEF", tier: 3, form: 7.5, baselinePoints: 13, apiFootballId: 2469 },
   { id: "alexis-mac-allister", name: "Alexis Mac Allister", shortName: "Mac Allister", teamCode: "ARG", position: "MED", tier: 1, form: 8.5, baselinePoints: 19, apiFootballId: 6716 },
   { id: "rodrigo-de-paul", name: "Rodrigo De Paul", shortName: "R. De Paul", teamCode: "ARG", position: "MED", tier: 2, form: 8.0, baselinePoints: 15, apiFootballId: 2472 },
+  { id: "enzo-fernandez", name: "Enzo Fernández", shortName: "E. Fernández", teamCode: "ARG", position: "MED", tier: 2, form: 7.8, baselinePoints: 15, apiFootballId: 5996 },
+  { id: "angel-di-maria", name: "Ángel Di María", shortName: "Á. Di María", teamCode: "ARG", position: "MED", tier: 1, form: 8.3, baselinePoints: 18, apiFootballId: 266 },
+  { id: "giovani-lo-celso", name: "Giovani Lo Celso", shortName: "G. Lo Celso", teamCode: "ARG", position: "MED", tier: 3, form: 7.3, baselinePoints: 12, apiFootballId: 2471 },
   { id: "lionel-messi", name: "Lionel Messi", shortName: "L. Messi", teamCode: "ARG", position: "DEL", tier: 1, form: 9.4, baselinePoints: 26, apiFootballId: 154 },
   { id: "lautaro-martinez", name: "Lautaro Martínez", shortName: "Lautaro M.", teamCode: "ARG", position: "DEL", tier: 1, form: 9.2, baselinePoints: 24, apiFootballId: 217 },
   { id: "julian-alvarez", name: "Julián Álvarez", shortName: "J. Álvarez", teamCode: "ARG", position: "DEL", tier: 2, form: 8.2, baselinePoints: 18, apiFootballId: 6009 },
@@ -283,13 +288,18 @@ const PLAYER_SEEDS: SeedPlayerInput[] = [
   { id: "rodrigo-echeverria", name: "Rodrigo Echeverría", shortName: "R. Echeverría", teamCode: "CHI", position: "MED", tier: 4, form: 7.1, baselinePoints: 11 },
   { id: "alexis-sanchez", name: "Alexis Sánchez", shortName: "A. Sánchez", teamCode: "CHI", position: "DEL", tier: 3, form: 7.4, baselinePoints: 14 },
 
-  // CAN (6)
+  // CAN (11)
   { id: "maxime-crepeau", name: "Maxime Crépeau", shortName: "M. Crépeau", teamCode: "CAN", position: "POR", tier: 3, form: 7.6, baselinePoints: 14 },
+  { id: "dayne-st-clair", name: "Dayne St. Clair", shortName: "D. St. Clair", teamCode: "CAN", position: "POR", tier: 4, form: 6.7, baselinePoints: 9 },
   { id: "alphonso-davies", name: "Alphonso Davies", shortName: "A. Davies", teamCode: "CAN", position: "DEF", tier: 2, form: 7.8, baselinePoints: 15 },
   { id: "alistair-johnston", name: "Alistair Johnston", shortName: "A. Johnston", teamCode: "CAN", position: "DEF", tier: 3, form: 7.2, baselinePoints: 12 },
+  { id: "moise-bombito", name: "Moïse Bombito", shortName: "M. Bombito", teamCode: "CAN", position: "DEF", tier: 4, form: 7.1, baselinePoints: 11 },
+  { id: "derek-cornelius", name: "Derek Cornelius", shortName: "D. Cornelius", teamCode: "CAN", position: "DEF", tier: 4, form: 7.0, baselinePoints: 10 },
   { id: "stephen-eustaquio", name: "Stephen Eustáquio", shortName: "S. Eustáquio", teamCode: "CAN", position: "MED", tier: 3, form: 7.4, baselinePoints: 12 },
   { id: "tajon-buchanan", name: "Tajon Buchanan", shortName: "T. Buchanan", teamCode: "CAN", position: "MED", tier: 3, form: 7.1, baselinePoints: 11 },
+  { id: "ismael-kone", name: "Ismaël Koné", shortName: "I. Koné", teamCode: "CAN", position: "MED", tier: 4, form: 7.0, baselinePoints: 11 },
   { id: "jonathan-david", name: "Jonathan David", shortName: "J. David", teamCode: "CAN", position: "DEL", tier: 3, form: 7.7, baselinePoints: 15 },
+  { id: "cyle-larin", name: "Cyle Larin", shortName: "C. Larin", teamCode: "CAN", position: "DEL", tier: 4, form: 7.0, baselinePoints: 11 },
 
   // ======================== GRUPO B ========================
   // MEX (6)
@@ -333,14 +343,19 @@ const PLAYER_SEEDS: SeedPlayerInput[] = [
   { id: "christian-pulisic", name: "Christian Pulisic", shortName: "C. Pulisic", teamCode: "USA", position: "MED", tier: 1, form: 8.3, baselinePoints: 18 },
   { id: "folarin-balogun", name: "Folarin Balogun", shortName: "F. Balogun", teamCode: "USA", position: "DEL", tier: 3, form: 7.5, baselinePoints: 14 },
 
-  // URU (7)
+  // URU (12)
   { id: "sergio-rochet", name: "Sergio Rochet", shortName: "S. Rochet", teamCode: "URU", position: "POR", tier: 2, form: 8.0, baselinePoints: 16 },
+  { id: "franco-israel", name: "Franco Israel", shortName: "F. Israel", teamCode: "URU", position: "POR", tier: 4, form: 6.7, baselinePoints: 9 },
   { id: "ronald-araujo", name: "Ronald Araújo", shortName: "R. Araújo", teamCode: "URU", position: "DEF", tier: 1, form: 8.1, baselinePoints: 16 },
   { id: "mathias-olivera", name: "Mathías Olivera", shortName: "M. Olivera", teamCode: "URU", position: "DEF", tier: 2, form: 7.9, baselinePoints: 15 },
   { id: "nahitan-nandez", name: "Nahitan Nández", shortName: "N. Nández", teamCode: "URU", position: "DEF", tier: 2, form: 7.6, baselinePoints: 13 },
+  { id: "jose-maria-gimenez", name: "José María Giménez", shortName: "J. M. Giménez", teamCode: "URU", position: "DEF", tier: 3, form: 7.5, baselinePoints: 13 },
   { id: "federico-valverde", name: "Federico Valverde", shortName: "F. Valverde", teamCode: "URU", position: "MED", tier: 1, form: 8.7, baselinePoints: 20 },
   { id: "nicolas-de-la-cruz", name: "Nicolás De La Cruz", shortName: "De La Cruz", teamCode: "URU", position: "MED", tier: 2, form: 8.1, baselinePoints: 16 },
+  { id: "manuel-ugarte", name: "Manuel Ugarte", shortName: "M. Ugarte", teamCode: "URU", position: "MED", tier: 3, form: 7.7, baselinePoints: 14 },
+  { id: "facundo-pellistri", name: "Facundo Pellistri", shortName: "F. Pellistri", teamCode: "URU", position: "MED", tier: 3, form: 7.4, baselinePoints: 13 },
   { id: "darwin-nunez", name: "Darwin Núñez", shortName: "D. Núñez", teamCode: "URU", position: "DEL", tier: 2, form: 8.3, baselinePoints: 18 },
+  { id: "luis-suarez", name: "Luis Suárez", shortName: "L. Suárez", teamCode: "URU", position: "DEL", tier: 3, form: 7.6, baselinePoints: 14 },
 
   // PAN (6)
   { id: "orlando-mosquera", name: "Orlando Mosquera", shortName: "O. Mosquera", teamCode: "PAN", position: "POR", tier: 4, form: 7.0, baselinePoints: 10 },
@@ -359,23 +374,34 @@ const PLAYER_SEEDS: SeedPlayerInput[] = [
   { id: "carmelo-algaranaz", name: "Carmelo Algarañaz", shortName: "Algarañaz", teamCode: "BOL", position: "DEL", tier: 4, form: 6.6, baselinePoints: 9 },
 
   // ======================== GRUPO D ========================
-  // BRA (7)
+  // BRA (12)
   { id: "alisson-becker", name: "Alisson Becker", shortName: "Alisson", teamCode: "BRA", position: "POR", tier: 1, form: 7.7, baselinePoints: 15 },
+  { id: "bento", name: "Bento Krepski", shortName: "Bento", teamCode: "BRA", position: "POR", tier: 4, form: 6.8, baselinePoints: 10 },
   { id: "marquinhos", name: "Marquinhos", shortName: "Marquinhos", teamCode: "BRA", position: "DEF", tier: 2, form: 7.5, baselinePoints: 13 },
   { id: "eder-militao", name: "Éder Militão", shortName: "É. Militão", teamCode: "BRA", position: "DEF", tier: 2, form: 7.4, baselinePoints: 12 },
+  { id: "wendell", name: "Wendell Nascimento", shortName: "Wendell", teamCode: "BRA", position: "DEF", tier: 3, form: 7.1, baselinePoints: 11 },
+  { id: "gabriel-magalhaes", name: "Gabriel Magalhães", shortName: "Gabriel M.", teamCode: "BRA", position: "DEF", tier: 3, form: 7.3, baselinePoints: 12 },
   { id: "bruno-guimaraes", name: "Bruno Guimarães", shortName: "B. Guimarães", teamCode: "BRA", position: "MED", tier: 2, form: 7.6, baselinePoints: 14 },
   { id: "lucas-paqueta", name: "Lucas Paquetá", shortName: "L. Paquetá", teamCode: "BRA", position: "MED", tier: 2, form: 7.5, baselinePoints: 14 },
+  { id: "joao-gomes", name: "João Gomes", shortName: "J. Gomes", teamCode: "BRA", position: "MED", tier: 3, form: 7.2, baselinePoints: 12 },
   { id: "vinicius-jr", name: "Vinícius Júnior", shortName: "Vinícius Jr", teamCode: "BRA", position: "DEL", tier: 1, form: 8.6, baselinePoints: 21 },
   { id: "rodrygo-goes", name: "Rodrygo Goes", shortName: "Rodrygo", teamCode: "BRA", position: "DEL", tier: 2, form: 7.9, baselinePoints: 16 },
+  { id: "raphinha", name: "Raphinha Belloli", shortName: "Raphinha", teamCode: "BRA", position: "DEL", tier: 2, form: 8.1, baselinePoints: 17 },
 
-  // COL (7)
+  // COL (13)
   { id: "camilo-vargas", name: "Camilo Vargas", shortName: "C. Vargas", teamCode: "COL", position: "POR", tier: 2, form: 8.1, baselinePoints: 16 },
+  { id: "david-ospina", name: "David Ospina", shortName: "D. Ospina", teamCode: "COL", position: "POR", tier: 4, form: 6.8, baselinePoints: 10 },
   { id: "daniel-munoz", name: "Daniel Muñoz", shortName: "D. Muñoz", teamCode: "COL", position: "DEF", tier: 1, form: 8.8, baselinePoints: 19 },
   { id: "davinson-sanchez", name: "Davinson Sánchez", shortName: "D. Sánchez", teamCode: "COL", position: "DEF", tier: 2, form: 8.0, baselinePoints: 16 },
   { id: "johan-mojica", name: "Johan Mojica", shortName: "J. Mojica", teamCode: "COL", position: "DEF", tier: 3, form: 7.6, baselinePoints: 14 },
+  { id: "carlos-cuesta", name: "Carlos Cuesta", shortName: "C. Cuesta", teamCode: "COL", position: "DEF", tier: 3, form: 7.5, baselinePoints: 13 },
   { id: "james-rodriguez", name: "James Rodríguez", shortName: "James R.", teamCode: "COL", position: "MED", tier: 1, form: 9.4, baselinePoints: 24 },
   { id: "richard-rios", name: "Richard Ríos", shortName: "R. Ríos", teamCode: "COL", position: "MED", tier: 3, form: 7.9, baselinePoints: 15 },
+  { id: "jefferson-lerma", name: "Jefferson Lerma", shortName: "J. Lerma", teamCode: "COL", position: "MED", tier: 3, form: 7.7, baselinePoints: 14 },
+  { id: "jhon-arias", name: "Jhon Arias", shortName: "J. Arias", teamCode: "COL", position: "MED", tier: 3, form: 7.8, baselinePoints: 15 },
   { id: "luis-diaz", name: "Luis Díaz", shortName: "L. Díaz", teamCode: "COL", position: "DEL", tier: 1, form: 8.5, baselinePoints: 20 },
+  { id: "jhon-cordoba", name: "Jhon Córdoba", shortName: "J. Córdoba", teamCode: "COL", position: "DEL", tier: 3, form: 7.9, baselinePoints: 16 },
+  { id: "rafael-santos-borre", name: "Rafael Santos Borré", shortName: "R. Borré", teamCode: "COL", position: "DEL", tier: 4, form: 7.2, baselinePoints: 12 },
 
   // PAR (6)
   { id: "rodrigo-morinigo", name: "Rodrigo Morínigo", shortName: "R. Morínigo", teamCode: "PAR", position: "POR", tier: 4, form: 6.7, baselinePoints: 9 },
@@ -542,19 +568,20 @@ export const SCORING_RULES: ScoringRule[] = [
   { action: "Gol de Delantero (DEL)", points: "+4 pts" },
   { action: "Extra por gol desde fuera del área", points: "+1 pt" },
   { action: "Asistencia de gol", points: "+3 pts" },
-  { action: "Portería a cero (POR / DEF)", points: "+4 pts", note: "Mínimo 60 minutos" },
+  { action: "Portería a cero (POR / DEF)", points: "+4 pts", note: "Mínimo 60 min y 0 goles recibidos (incluyendo post-roja)" },
   { action: "Cada 3 atajadas (POR)", points: "+1 pt" },
   { action: "Penal atajado (POR)", points: "+5 pts" },
   { action: "Penal ganado", points: "+2 pts" },
   { action: "Cada 3 recuperaciones de balón", points: "+1 pt", note: "Todas las posiciones" },
   { action: "Jugador del Partido (MOTM)", points: "+3 pts" },
-  { action: "Capitán de jornada", points: "x2 pts", note: "Editable entre días si el nuevo aún no jugó" },
+  { action: "Capitán de jornada", points: "x2 pts", note: "Editable entre días si el nuevo aún no jugó; el Vicecapitán hereda x2 si el capitán no suma minutos" },
+  { action: "Prórroga y tanda de penales", points: "Info", note: "La prórroga puntúa; la tanda de penales (shootout) no otorga puntos ni quita portería a cero" },
   { action: "Cada 2 goles recibidos (POR / DEF)", points: "-1 pt", note: "Sigue contando tras expulsión" },
   { action: "Penal cometido", points: "-1 pt" },
   { action: "Penal errado", points: "-2 pts" },
   { action: "Gol en contra", points: "-2 pts" },
   { action: "Tarjeta amarilla", points: "-1 pt" },
-  { action: "Tarjeta roja", points: "-3 pts" },
+  { action: "Tarjeta roja", points: "-3 pts", note: "Incluye expulsión por doble amarilla (máx. -3 pts)" },
 ];
 
 function createStarterManagers(): ManagerTeam[] {
@@ -585,6 +612,7 @@ function createStarterManagers(): ManagerTeam[] {
       "wilder-cartagena", // 5.0 PER MED
     ], // Total = 99.0M
     captainId: "lionel-messi",
+    viceCaptainId: "james-rodriguez",
     freeTransfers: 99,
     transfersMadeThisRound: 0,
     transferHitsPoints: 0,
@@ -626,6 +654,7 @@ function createStarterManagers(): ManagerTeam[] {
       "brandon-aguilera", // 5.0 CRC MED
     ], // Total = 99.0M
     captainId: "vinicius-jr",
+    viceCaptainId: "lautaro-martinez",
     freeTransfers: 99,
     transfersMadeThisRound: 0,
     transferHitsPoints: 0,
@@ -667,6 +696,7 @@ function createStarterManagers(): ManagerTeam[] {
       "manfred-ugalde", // 6.0 CRC DEL
     ], // Total = 97.0M
     captainId: "luis-diaz",
+    viceCaptainId: "james-rodriguez",
     freeTransfers: 99,
     transfersMadeThisRound: 0,
     transferHitsPoints: 0,
@@ -695,6 +725,8 @@ export function createDefaultLeagueState(): LeagueState {
     liveMode: "replay",
     allowOutsideBoxBonus: true,
     includeBots: false,
+    tournamentCompleted: false,
+    includeThirdPlace: true,
     managers: createStarterManagers(),
     fixtures: structuredClone(INITIAL_FIXTURES),
     updatedAt: new Date().toISOString(),

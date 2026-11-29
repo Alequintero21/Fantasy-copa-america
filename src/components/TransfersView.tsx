@@ -1,16 +1,19 @@
 "use client";
 
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
+  LayoutGrid,
   RotateCcw,
   Sparkles,
   Wand2,
   Zap,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  FREE_TRANSFERS_BY_MATCHDAY,
   PLAYER_MAP,
   PLAYERS,
   SQUAD_SIZE,
@@ -19,8 +22,10 @@ import {
 import {
   autoCompleteSquad15,
   canAddPlayerToSquad,
-  commitTransferDraft,
   evaluateTransferDraft,
+  getActiveTeamCodes,
+  inferValidFormation,
+  rebalanceDraftFormation,
 } from "../lib/fantasy-logic";
 import type {
   ChipType,
@@ -39,8 +44,13 @@ interface TransfersViewProps {
   league: LeagueState;
   liveStatsMap: Record<string, PlayerMatchStats>;
   roundStarted: boolean;
-  onActivateChip: (chip: ChipType) => void;
-  onConfirmTransfers: (nextManager: ManagerTeam) => void;
+  onActivateChip: (chip: ChipType) => Promise<boolean>;
+  onConfirmTransfers: (payload: {
+    starterIds: string[];
+    benchIds: string[];
+    captainId: string | null;
+    viceCaptainId: string | null;
+  }) => Promise<boolean>;
   onCancel: () => void;
 }
 
@@ -63,8 +73,27 @@ export function TransfersView({
   const [draftCaptainId, setDraftCaptainId] = useState<string | null>(
     manager.captainId,
   );
+  const [draftViceCaptainId, setDraftViceCaptainId] = useState<string | null>(
+    manager.viceCaptainId ?? null,
+  );
   const [positionFilter, setPositionFilter] = useState<Position | "ALL">("ALL");
   const [draftNotice, setDraftNotice] = useState<string | null>(null);
+  const [confirmChip, setConfirmChip] = useState<ChipType | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!confirmChip) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setConfirmChip(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [confirmChip]);
+
+  const activeTeamCodes = useMemo(
+    () => getActiveTeamCodes(league.fixtures),
+    [league.fixtures],
+  );
 
   const evaluation = useMemo(
     () =>
@@ -72,24 +101,57 @@ export function TransfersView({
     [manager, draftStarterIds, draftBenchIds, league],
   );
 
+  const resolvedCaptainId =
+    draftCaptainId && draftStarterIds.includes(draftCaptainId)
+      ? draftCaptainId
+      : draftStarterIds[0] ?? null;
+
+  const resolvedViceCaptainId =
+    draftViceCaptainId &&
+    draftViceCaptainId !== resolvedCaptainId &&
+    draftStarterIds.includes(draftViceCaptainId)
+      ? draftViceCaptainId
+      : draftStarterIds.find((id) => id !== resolvedCaptainId) ?? null;
+
   const draftManager: ManagerTeam = useMemo(
     () => ({
       ...manager,
       formation: evaluation.validFormation ?? manager.formation,
       starterIds: draftStarterIds,
       benchIds: draftBenchIds,
-      captainId:
-        draftCaptainId && draftStarterIds.includes(draftCaptainId)
-          ? draftCaptainId
-          : draftStarterIds[0] ?? null,
+      captainId: resolvedCaptainId,
+      viceCaptainId: resolvedViceCaptainId,
     }),
-    [manager, evaluation.validFormation, draftStarterIds, draftBenchIds, draftCaptainId],
+    [
+      manager,
+      evaluation.validFormation,
+      draftStarterIds,
+      draftBenchIds,
+      resolvedCaptainId,
+      resolvedViceCaptainId,
+    ],
   );
 
   const incomingSet = useMemo(
     () => new Set(evaluation.incomingIds),
     [evaluation.incomingIds],
   );
+
+  const applyDraftArrays = (nextStarters: string[], nextBench: string[]) => {
+    if (
+      nextStarters.length + nextBench.length === SQUAD_SIZE &&
+      !inferValidFormation(nextStarters)
+    ) {
+      const rebalanced = rebalanceDraftFormation(nextStarters, nextBench);
+      if (rebalanced) {
+        setDraftStarterIds(rebalanced.starterIds);
+        setDraftBenchIds(rebalanced.benchIds);
+        return;
+      }
+    }
+    setDraftStarterIds(nextStarters);
+    setDraftBenchIds(nextBench);
+  };
 
   const handleRemoveFromDraft = (playerId: string, pos: Position) => {
     setDraftStarterIds((prev) => prev.filter((id) => id !== playerId));
@@ -111,25 +173,37 @@ export function TransfersView({
     }
 
     setDraftNotice(null);
-    // Si falta algun titular para llegar a 11 y mantiene formacion valida (o completa huecos de titular), sumarlo a titulares
-    if (draftStarterIds.length < 11) {
-      // Si es POR y ya hay 1 POR titular, enviarlo al banco salvo que falte POR titular
-      const starterGks = draftStarterIds.filter(
+
+    let nextStarters = [...draftStarterIds];
+    let nextBench = [...draftBenchIds];
+
+    if (nextStarters.length < 11) {
+      const starterGks = nextStarters.filter(
         (id) => PLAYER_MAP.get(id)?.position === "POR",
       ).length;
-      if (player.position === "POR" && starterGks >= 1 && draftBenchIds.length < 4) {
-        setDraftBenchIds((prev) => [player.id, ...prev]);
-        return;
+      if (player.position === "POR" && starterGks >= 1 && nextBench.length < 4) {
+        nextBench = [player.id, ...nextBench];
+      } else {
+        nextStarters = [...nextStarters, player.id];
+        if (!draftCaptainId) setDraftCaptainId(player.id);
       }
-      setDraftStarterIds((prev) => [...prev, player.id]);
-      if (!draftCaptainId) setDraftCaptainId(player.id);
-      return;
+    } else if (player.position === "POR") {
+      nextBench = [player.id, ...nextBench];
+    } else {
+      nextBench = [...nextBench, player.id];
     }
 
-    if (player.position === "POR") {
-      setDraftBenchIds((prev) => [player.id, ...prev]);
-    } else {
-      setDraftBenchIds((prev) => [...prev, player.id]);
+    applyDraftArrays(nextStarters, nextBench);
+  };
+
+  const handleRebalanceXI = () => {
+    const rebalanced = rebalanceDraftFormation(draftStarterIds, draftBenchIds);
+    if (rebalanced) {
+      setDraftStarterIds(rebalanced.starterIds);
+      setDraftBenchIds(rebalanced.benchIds);
+      setDraftNotice(
+        `Alineación ajustada a ${rebalanced.formation}.`,
+      );
     }
   };
 
@@ -137,6 +211,7 @@ export function TransfersView({
     setDraftStarterIds(manager.starterIds);
     setDraftBenchIds(manager.benchIds);
     setDraftCaptainId(manager.captainId);
+    setDraftViceCaptainId(manager.viceCaptainId ?? null);
     setDraftNotice(null);
     setStep("edit");
   };
@@ -148,33 +223,37 @@ export function TransfersView({
       evaluation.validFormation ?? manager.formation,
       league.stage,
       manager.chips.activeChip,
+      activeTeamCodes,
     );
     setDraftStarterIds(completed.starterIds);
     setDraftBenchIds(completed.benchIds);
     setDraftCaptainId(completed.captainId);
-    setDraftNotice(null);
+    setDraftViceCaptainId(completed.viceCaptainId);
+    setDraftNotice(completed.incompleteReason ?? null);
   };
 
-  const handleConfirm = () => {
-    const res = commitTransferDraft(
-      manager,
-      draftStarterIds,
-      draftBenchIds,
-      draftCaptainId,
-      league,
-    );
-    if (!res.ok) {
-      setDraftNotice(res.reason ?? "No se pudieron confirmar las transferencias.");
+  const handleConfirm = async () => {
+    setSubmitting(true);
+    const ok = await onConfirmTransfers({
+      starterIds: draftStarterIds,
+      benchIds: draftBenchIds,
+      captainId: resolvedCaptainId,
+      viceCaptainId: resolvedViceCaptainId,
+    });
+    setSubmitting(false);
+    if (!ok) {
       setStep("edit");
-      return;
     }
-    onConfirmTransfers(res.manager);
   };
 
   const freeDisplay =
     evaluation.freeRemainingBefore === "unlimited"
       ? "Ilimitados"
       : `${evaluation.freeRemainingBefore}`;
+
+  const isUnlimitedRound =
+    FREE_TRANSFERS_BY_MATCHDAY[league.currentMatchday] === "unlimited";
+  const hasActiveChip = manager.chips.activeChip !== null;
 
   if (step === "preview") {
     return (
@@ -208,16 +287,17 @@ export function TransfersView({
             </button>
             <button
               type="button"
-              onClick={handleConfirm}
-              className="inline-flex items-center gap-2 rounded-xl bg-[var(--brand-navy)] px-5 py-2 text-[14px] font-bold text-white transition-[background-color] duration-150 ease-snappy hover:bg-[var(--brand-navy-hover)]"
+              disabled={submitting}
+              onClick={() => void handleConfirm()}
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--brand-navy)] px-5 py-2 text-[14px] font-bold text-white transition-[background-color] duration-150 ease-snappy hover:bg-[var(--brand-navy-hover)] disabled:opacity-50"
             >
               <Check className="h-4 w-4 text-[var(--accent-gold-strong)]" />
-              Confirmar transferencias
+              {submitting ? "Confirmando..." : "Confirmar transferencias"}
             </button>
           </div>
         </div>
 
-        {/* Resumen de altas y bajas */}
+        {/* Resumen de altas y bajas + eleccion de capitan/vice */}
         <section className="grid grid-cols-1 gap-4 rounded-2xl border border-[var(--border-subtle)] bg-white p-5 shadow-sm md:grid-cols-2">
           <div>
             <h3 className="text-[14px] font-bold text-[var(--status-danger)]">
@@ -283,6 +363,60 @@ export function TransfersView({
                 );
               })}
             </ul>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2 md:col-span-2">
+            <label className="text-[13.5px]">
+              <span className="mb-1 block font-semibold text-[var(--text-primary)]">
+                Capitán (x2)
+              </span>
+              <select
+                value={resolvedCaptainId ?? ""}
+                onChange={(e) => {
+                  const nextCap = e.target.value;
+                  setDraftCaptainId(nextCap);
+                  if (nextCap === resolvedViceCaptainId) {
+                    setDraftViceCaptainId(
+                      draftStarterIds.find((id) => id !== nextCap) ?? null,
+                    );
+                  }
+                }}
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] font-medium"
+              >
+                {draftStarterIds.map((id) => {
+                  const p = PLAYER_MAP.get(id);
+                  if (!p) return null;
+                  return (
+                    <option key={id} value={id}>
+                      {p.name} ({p.teamCode} · {p.position})
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+
+            <label className="text-[13.5px]">
+              <span className="mb-1 block font-semibold text-[var(--text-primary)]">
+                Vicecapitán (hereda x2 si el capitán no juega)
+              </span>
+              <select
+                value={resolvedViceCaptainId ?? ""}
+                onChange={(e) => setDraftViceCaptainId(e.target.value || null)}
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-[13.5px] font-medium"
+              >
+                {draftStarterIds
+                  .filter((id) => id !== resolvedCaptainId)
+                  .map((id) => {
+                    const p = PLAYER_MAP.get(id);
+                    if (!p) return null;
+                    return (
+                      <option key={id} value={id}>
+                        {p.name} ({p.teamCode} · {p.position})
+                      </option>
+                    );
+                  })}
+              </select>
+            </label>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-3 text-[14px] md:col-span-2">
@@ -351,7 +485,11 @@ export function TransfersView({
           <button
             type="button"
             onClick={handleResetDraft}
-            disabled={evaluation.transferCount === 0 && draftStarterIds.length === 11 && draftBenchIds.length === 4}
+            disabled={
+              evaluation.transferCount === 0 &&
+              draftStarterIds.length === 11 &&
+              draftBenchIds.length === 4
+            }
             className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-white px-3.5 py-2 text-[13.5px] font-semibold text-[var(--text-primary)] hover:border-[var(--brand-navy)] disabled:opacity-45"
           >
             <RotateCcw className="h-4 w-4" />
@@ -370,7 +508,9 @@ export function TransfersView({
           >
             <span>
               Ver cómo queda mi equipo
-              {evaluation.transferCount > 0 ? ` (${evaluation.transferCount})` : ""}
+              {evaluation.transferCount > 0
+                ? ` (${evaluation.transferCount})`
+                : ""}
             </span>
             <ArrowRight className="h-4 w-4" />
           </button>
@@ -422,7 +562,9 @@ export function TransfersView({
                   : "text-[var(--status-positive)]"
               }`}
             >
-              {evaluation.hitPoints > 0 ? `-${evaluation.hitPoints} pts` : "Gratis"}
+              {evaluation.hitPoints > 0
+                ? `-${evaluation.hitPoints} pts`
+                : "Gratis"}
             </p>
           </div>
         </div>
@@ -431,9 +573,19 @@ export function TransfersView({
           <button
             type="button"
             disabled={
-              roundStarted || manager.chips.wildcardUsedMatchday !== null
+              roundStarted ||
+              isUnlimitedRound ||
+              hasActiveChip ||
+              manager.chips.wildcardUsedMatchday !== null
             }
-            onClick={() => onActivateChip("wildcard")}
+            title={
+              isUnlimitedRound
+                ? "Ya tienes transferencias ilimitadas gratis en esta jornada"
+                : hasActiveChip
+                  ? "Ya hay un comodín activo en esta jornada"
+                  : "Activar Wildcard (cambios ilimitados en esta jornada)"
+            }
+            onClick={() => setConfirmChip("wildcard")}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${
               manager.chips.activeChip === "wildcard"
                 ? "border-[var(--brand-navy)] bg-[var(--brand-navy)] text-white"
@@ -446,9 +598,16 @@ export function TransfersView({
           <button
             type="button"
             disabled={
-              roundStarted || manager.chips.limitlessUsedMatchday !== null
+              roundStarted ||
+              hasActiveChip ||
+              manager.chips.limitlessUsedMatchday !== null
             }
-            onClick={() => onActivateChip("limitless")}
+            title={
+              hasActiveChip
+                ? "Ya hay un comodín activo en esta jornada"
+                : "Activar Limitless (presupuesto ilimitado por 1 jornada)"
+            }
+            onClick={() => setConfirmChip("limitless")}
             className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-[13px] font-semibold disabled:cursor-not-allowed disabled:opacity-45 ${
               manager.chips.activeChip === "limitless"
                 ? "border-[var(--brand-navy)] bg-[var(--brand-navy)] text-white"
@@ -458,6 +617,17 @@ export function TransfersView({
             <Zap className="h-3.5 w-3.5" />
             Limitless
           </button>
+          {evaluation.isComplete15 && !roundStarted ? (
+            <button
+              type="button"
+              onClick={handleRebalanceXI}
+              title="Reorganizar titulares y suplentes en una formación válida"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-1.5 text-[13px] font-semibold text-[var(--text-primary)] hover:border-[var(--brand-navy)]"
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Auto-ordenar XI
+            </button>
+          ) : null}
           {evaluation.metrics.squadIdSet.size < SQUAD_SIZE && !roundStarted ? (
             <button
               type="button"
@@ -477,7 +647,7 @@ export function TransfersView({
         </p>
       ) : (
         <p className="text-[13.5px] text-[var(--text-muted)]">
-          Toca cualquier jugador en tu cancha o banco para liberarlo y elegir su reemplazo en la lista.
+          Toca cualquier jugador en tu cancha o banco (marcado con ×) para liberarlo y elegir su reemplazo en la lista.
         </p>
       )}
 
@@ -495,6 +665,7 @@ export function TransfersView({
 
         <PlayerMarket
           players={PLAYERS}
+          fixtures={league.fixtures}
           metrics={evaluation.metrics}
           stage={league.stage}
           activeChip={manager.chips.activeChip}
@@ -504,6 +675,59 @@ export function TransfersView({
           onAddPlayer={handleAddToDraft}
         />
       </div>
+
+      {/* Modal confirmacion activacion de comodin */}
+      {confirmChip ? (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirmar activación de comodín"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]"
+          onClick={() => setConfirmChip(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-white p-5 text-[var(--text-primary)] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[var(--status-warning)]" />
+              <div>
+                <h3 className="font-display text-2xl font-bold">
+                  {confirmChip === "wildcard"
+                    ? "¿Activar Wildcard?"
+                    : "¿Activar Limitless?"}
+                </h3>
+                <p className="mt-1.5 text-[13.5px] text-[var(--text-muted)]">
+                  {confirmChip === "wildcard"
+                    ? "Tendrás transferencias ilimitadas gratis durante esta jornada respetando tu presupuesto actual. Solo puede usarse una vez en todo el torneo."
+                    : "Tendrás presupuesto y transferencias ilimitadas únicamente para esta jornada. Al finalizar la fecha, tu equipo volverá automáticamente al plantel que tenías antes de activarlo."}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmChip(null)}
+                className="rounded-xl border border-[var(--border-subtle)] px-4 py-2 text-[13.5px] font-semibold text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const targetChip = confirmChip;
+                  setConfirmChip(null);
+                  await onActivateChip(targetChip);
+                }}
+                className="rounded-xl bg-[var(--brand-navy)] px-4 py-2 text-[13.5px] font-bold text-white hover:bg-[var(--brand-navy-hover)]"
+              >
+                Confirmar {confirmChip === "wildcard" ? "Wildcard" : "Limitless"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

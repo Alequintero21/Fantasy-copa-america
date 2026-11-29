@@ -7,5 +7,8 @@ export interface SyncResult {
 
 export interface MatchDataProvider {
   getMode(): LiveMode;
-  syncMatchday(league: LeagueState): Promise<SyncResult>;
+  syncMatchday(
+    league: LeagueState,
+    options?: { forceRefresh?: boolean },
+  ): Promise<SyncResult>;
 }

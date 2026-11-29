@@ -1,93 +1,89 @@
 "use client";
 
-import { Download, Plus, Trash2, Upload, X } from "lucide-react";
-import { useState } from "react";
-import { autoCompleteSquad15 } from "../lib/fantasy-logic";
-import type { LeagueState, ManagerTeam } from "../types/fantasy";
+import { AlertTriangle, Download, Plus, Trash2, Upload, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { LeagueState } from "../types/fantasy";
 
 interface LeagueModalProps {
   league: LeagueState;
-  activeManagerId: string;
   onClose: () => void;
-  onSaveLeague: (nextLeague: LeagueState, nextActiveManagerId?: string) => void;
+  onLeagueAction: (
+    payload: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
-
-const ACCENT_PALETTE = [
-  "#0a1d42",
-  "#0f8a52",
-  "#d99f1b",
-  "#2563eb",
-  "#c83232",
-  "#7c3aed",
-];
 
 export function LeagueModal({
   league,
-  activeManagerId,
   onClose,
-  onSaveLeague,
+  onLeagueAction,
 }: LeagueModalProps) {
   const [leagueName, setLeagueName] = useState(league.leagueName);
   const [managerName, setManagerName] = useState("");
   const [teamName, setTeamName] = useState("");
   const [pin, setPin] = useState("");
-  const [importError, setImportError] = useState<string | null>(null);
+  const [confirmRemoveId, setConfirmRemoveId] = useState<string | null>(null);
+  const [removePin, setRemovePin] = useState("");
+  const [modalError, setModalError] = useState<string | null>(null);
 
-  const handleRenameLeague = (e: React.FormEvent) => {
+  useEffect(() => {
+    setLeagueName(league.leagueName);
+  }, [league.leagueName]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  const handleRenameLeague = async (e: React.FormEvent) => {
     e.preventDefault();
     const clean = leagueName.trim();
     if (!clean) return;
-    onSaveLeague({ ...league, leagueName: clean });
+    setModalError(null);
+    const res = await onLeagueAction({
+      action: "rename_league",
+      leagueName: clean,
+    });
+    if (!res.ok && res.error) setModalError(res.error);
   };
 
-  const handleAddFriend = (e: React.FormEvent) => {
+  const handleAddFriend = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanManager = managerName.trim();
     const cleanTeam = teamName.trim();
     if (!cleanManager || !cleanTeam) return;
 
-    const completed = autoCompleteSquad15([], "4-3-3", league.stage, null);
-    const id = `dt-${Date.now()}`;
-    const newManager: ManagerTeam = {
-      id,
-      managerName: cleanManager.slice(0, 24),
-      teamName: cleanTeam.slice(0, 28),
+    setModalError(null);
+    const res = await onLeagueAction({
+      action: "add_manager",
+      managerName: cleanManager,
+      teamName: cleanTeam,
       pin: pin.trim() ? pin.trim().slice(0, 4) : undefined,
-      accentColor: ACCENT_PALETTE[league.managers.length % ACCENT_PALETTE.length],
-      formation: completed.formation,
-      starterIds: completed.starterIds,
-      benchIds: completed.benchIds,
-      captainId: completed.captainId,
-      freeTransfers: league.currentMatchday === 1 ? 99 : 2,
-      transfersMadeThisRound: 0,
-      transferHitsPoints: 0,
-      manualActionLockedAutosubs: false,
-      captainSwitchesThisRound: 0,
-      chips: {
-        wildcardUsedMatchday: null,
-        limitlessUsedMatchday: null,
-        activeChip: null,
-        limitlessSnapshot: null,
-      },
-      history: [],
-      totalBankedPoints: 0,
-    };
-
-    onSaveLeague(
-      { ...league, managers: [...league.managers, newManager] },
-      id,
-    );
-    setManagerName("");
-    setTeamName("");
-    setPin("");
+    });
+    if (res.ok) {
+      setManagerName("");
+      setTeamName("");
+      setPin("");
+    } else if (res.error) {
+      setModalError(res.error);
+    }
   };
 
-  const handleRemoveFriend = (id: string) => {
-    if (league.managers.length <= 1) return;
-    const remaining = league.managers.filter((m) => m.id !== id);
-    const nextActive =
-      id === activeManagerId ? remaining[0]?.id : activeManagerId;
-    onSaveLeague({ ...league, managers: remaining }, nextActive);
+  const handleConfirmRemove = async (id: string) => {
+    setModalError(null);
+    const res = await onLeagueAction({
+      action: "remove_manager",
+      managerId: id,
+      pin: removePin.trim() || undefined,
+    });
+    if (res.ok) {
+      setConfirmRemoveId(null);
+      setRemovePin("");
+    } else if (res.error) {
+      setModalError(res.error);
+    }
   };
 
   const handleExport = () => {
@@ -111,15 +107,25 @@ export function LeagueModal({
       if (
         parsed.version !== 2 ||
         !Array.isArray(parsed.managers) ||
-        !Array.isArray(parsed.fixtures)
+        parsed.managers.length === 0 ||
+        !Array.isArray(parsed.fixtures) ||
+        parsed.fixtures.length === 0
       ) {
-        setImportError("El archivo JSON no tiene un formato válido de liga.");
+        setModalError(
+          "El archivo JSON no tiene un formato válido o está vacío.",
+        );
         return;
       }
-      setImportError(null);
-      onSaveLeague(parsed, parsed.managers[0]?.id);
+      setModalError(null);
+      const res = await onLeagueAction({
+        action: "import_league",
+        league: parsed,
+      });
+      if (!res.ok && res.error) {
+        setModalError(res.error);
+      }
     } catch {
-      setImportError("No se pudo leer el archivo JSON seleccionado.");
+      setModalError("No se pudo leer el archivo JSON seleccionado.");
     }
   };
 
@@ -178,38 +184,82 @@ export function LeagueModal({
             Participantes ({league.managers.length})
           </h3>
           <ul className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-            {league.managers.map((m) => (
-              <li
-                key={m.id}
-                className="flex items-center justify-between gap-2 py-2.5 text-[14px]"
-              >
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ backgroundColor: m.accentColor }}
-                  />
-                  <div>
-                    <p className="font-semibold text-[var(--text-primary)]">
-                      {m.teamName}
-                    </p>
-                    <p className="text-[13px] text-[var(--text-muted)]">
-                      DT: {m.managerName}
-                      {m.pin ? " · PIN activo" : ""}
-                    </p>
+            {league.managers.map((m) => {
+              const isConfirming = confirmRemoveId === m.id;
+              return (
+                <li key={m.id} className="py-2.5 text-[14px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full"
+                        style={{ backgroundColor: m.accentColor }}
+                      />
+                      <div>
+                        <p className="font-semibold text-[var(--text-primary)]">
+                          {m.teamName}
+                        </p>
+                        <p className="text-[13px] text-[var(--text-muted)]">
+                          DT: {m.managerName}
+                          {m.hasPin ? " · PIN activo" : ""}
+                        </p>
+                      </div>
+                    </div>
+                    {league.managers.length > 1 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmRemoveId(isConfirming ? null : m.id);
+                          setRemovePin("");
+                          setModalError(null);
+                        }}
+                        aria-label={`Eliminar a ${m.managerName}`}
+                        className="rounded-lg p-1.5 text-[var(--text-muted)] hover:text-[var(--status-danger)]"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    ) : null}
                   </div>
-                </div>
-                {league.managers.length > 1 ? (
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveFriend(m.id)}
-                    aria-label={`Eliminar a ${m.managerName}`}
-                    className="rounded-lg p-1.5 text-[var(--text-muted)] hover:text-[var(--status-danger)]"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                ) : null}
-              </li>
-            ))}
+
+                  {isConfirming ? (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--status-danger)]/35 bg-[#fdf2f2] px-3 py-2 text-[13px]">
+                      <div className="flex items-center gap-1.5 text-[var(--status-danger)]">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
+                        <span>¿Eliminar a {m.managerName}?</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {m.hasPin ? (
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={removePin}
+                            onChange={(e) =>
+                              setRemovePin(e.target.value.replace(/\D/g, ""))
+                            }
+                            placeholder="PIN"
+                            className="w-20 rounded-lg border border-[var(--border-subtle)] bg-white px-2 py-1 text-[13px]"
+                          />
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRemoveId(null)}
+                          className="rounded-lg border border-[var(--border-subtle)] bg-white px-2.5 py-1 text-[12.5px] font-semibold text-[var(--text-muted)]"
+                        >
+                          Cancelar
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleConfirmRemove(m.id)}
+                          className="rounded-lg bg-[var(--status-danger)] px-2.5 py-1 text-[12.5px] font-bold text-white"
+                        >
+                          Eliminar
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
           </ul>
         </div>
 
@@ -259,8 +309,8 @@ export function LeagueModal({
           </button>
         </form>
 
-        {/* Exportar / Importar */}
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-4">
+        {/* Exportar / Importar y Reglas */}
+        <div className="mt-5 space-y-3 border-t border-[var(--border-subtle)] pt-4">
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
@@ -282,25 +332,42 @@ export function LeagueModal({
             </label>
           </div>
 
-          <label className="flex items-center gap-2 text-[13px] text-[var(--text-muted)]">
-            <input
-              type="checkbox"
-              checked={league.allowOutsideBoxBonus}
-              onChange={(e) =>
-                onSaveLeague({
-                  ...league,
-                  allowOutsideBoxBonus: e.target.checked,
-                })
-              }
-              className="accent-[var(--brand-navy)]"
-            />
-            Bonus +1 gol fuera del área
-          </label>
+          <div className="flex flex-wrap gap-4 text-[13px] text-[var(--text-muted)]">
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={league.allowOutsideBoxBonus}
+                onChange={(e) =>
+                  void onLeagueAction({
+                    action: "update_settings",
+                    allowOutsideBoxBonus: e.target.checked,
+                  })
+                }
+                className="accent-[var(--brand-navy)]"
+              />
+              Bonus +1 gol fuera del área
+            </label>
+
+            <label className="flex cursor-pointer items-center gap-2">
+              <input
+                type="checkbox"
+                checked={league.includeThirdPlace ?? true}
+                onChange={(e) =>
+                  void onLeagueAction({
+                    action: "update_settings",
+                    includeThirdPlace: e.target.checked,
+                  })
+                }
+                className="accent-[var(--brand-navy)]"
+              />
+              Incluir 3er puesto en Jornada 6
+            </label>
+          </div>
         </div>
 
-        {importError ? (
+        {modalError ? (
           <p className="mt-2 text-[13px] text-[var(--status-danger)]">
-            {importError}
+            {modalError}
           </p>
         ) : null}
       </div>

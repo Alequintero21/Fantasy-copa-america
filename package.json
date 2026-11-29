@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsc --ignoreConfig --types node --outDir /tmp/fantasy-test-out --module commonjs --target ES2023 --esModuleInterop --skipLibCheck src/lib/__tests__/fantasy-logic.test.ts && node --test /tmp/fantasy-test-out/lib/__tests__/fantasy-logic.test.js"
   },
   "dependencies": {
     "lucide-react": "^1.84.0",

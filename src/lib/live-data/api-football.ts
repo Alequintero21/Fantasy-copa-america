@@ -10,11 +10,12 @@ import type { MatchDataProvider, SyncResult } from "./provider";
 
 const API_BASE = "https://v3.football.api-sports.io";
 const COPA_AMERICA_LEAGUE_ID = 9;
+const POST_MATCH_WINDOW_MS = 30 * 60 * 1000;
 
 interface ApiCacheState {
   lastFetchedAt: number;
   quotaRemaining: number | null;
-  frozenFixtures: Set<string>;
+  finalizedAtByFixture: Map<string, number>;
 }
 
 const globalForApi = globalThis as unknown as {
@@ -26,7 +27,7 @@ const apiCache: ApiCacheState =
   (globalForApi.__pitchquantApiFootballCache = {
     lastFetchedAt: 0,
     quotaRemaining: null,
-    frozenFixtures: new Set<string>(),
+    finalizedAtByFixture: new Map<string, number>(),
   });
 
 async function fetchApiFootball<T>(
@@ -42,7 +43,9 @@ async function fetchApiFootball<T>(
     });
 
     const remainingHeader = res.headers.get("x-ratelimit-requests-remaining");
-    const remaining = remainingHeader ? Number.parseInt(remainingHeader, 10) : null;
+    const remaining = remainingHeader
+      ? Number.parseInt(remainingHeader, 10)
+      : null;
     if (remaining !== null && Number.isFinite(remaining)) {
       apiCache.quotaRemaining = remaining;
     }
@@ -55,11 +58,13 @@ async function fetchApiFootball<T>(
       };
     }
 
-    const json = (await res.json()) as { response?: T; errors?: Record<string, string> | string[] };
-    const hasErrors =
-      Array.isArray(json.errors)
-        ? json.errors.length > 0
-        : Boolean(json.errors && Object.keys(json.errors).length > 0);
+    const json = (await res.json()) as {
+      response?: T;
+      errors?: Record<string, string> | string[];
+    };
+    const hasErrors = Array.isArray(json.errors)
+      ? json.errors.length > 0
+      : Boolean(json.errors && Object.keys(json.errors).length > 0);
 
     if (hasErrors) {
       return {
@@ -77,9 +82,56 @@ async function fetchApiFootball<T>(
     return {
       data: null,
       remaining: apiCache.quotaRemaining,
-      error: err instanceof Error ? err.message : "Error de red con API-Football",
+      error:
+        err instanceof Error ? err.message : "Error de red con API-Football",
     };
   }
+}
+
+function matchesStageRound(
+  round: string | null | undefined,
+  localFixture: MatchFixture,
+): boolean {
+  if (!round) return true;
+  const r = round.toLowerCase();
+  if (localFixture.stage === "grupos") return r.includes("group");
+  if (localFixture.stage === "cuartos") return r.includes("quarter");
+  if (localFixture.stage === "semis") return r.includes("semi");
+  if (localFixture.isThirdPlace) {
+    return r.includes("3rd") || r.includes("third");
+  }
+  return r.includes("final") && !r.includes("quarter") && !r.includes("semi");
+}
+
+function selectMatchingRemoteFixture(
+  localFixture: MatchFixture,
+  remoteList: ApiFootballFixtureItem[],
+): ApiFootballFixtureItem | undefined {
+  if (localFixture.apiFootballFixtureId) {
+    const byId = remoteList.find(
+      (item) => item.fixture.id === localFixture.apiFootballFixtureId,
+    );
+    if (byId) return byId;
+  }
+
+  const pairCandidates = remoteList.filter((item) => {
+    const home = Object.values(TEAMS).find(
+      (t) => t.apiFootballTeamId === item.teams.home.id,
+    )?.code;
+    const away = Object.values(TEAMS).find(
+      (t) => t.apiFootballTeamId === item.teams.away.id,
+    )?.code;
+    return (
+      home === localFixture.homeTeam && away === localFixture.awayTeam
+    );
+  });
+
+  if (pairCandidates.length === 0) return undefined;
+  return (
+    pairCandidates.find((item) =>
+      matchesStageRound(item.league?.round, localFixture),
+    ) ?? pairCandidates[0]
+  );
 }
 
 export class ApiFootballProvider implements MatchDataProvider {
@@ -87,9 +139,13 @@ export class ApiFootballProvider implements MatchDataProvider {
     return "api-football" as const;
   }
 
-  async syncMatchday(league: LeagueState): Promise<SyncResult> {
+  async syncMatchday(
+    league: LeagueState,
+    options?: { forceRefresh?: boolean },
+  ): Promise<SyncResult> {
     const apiKey = process.env.API_FOOTBALL_KEY?.trim() ?? "";
     const season = process.env.API_FOOTBALL_SEASON?.trim() || "2024";
+    const forceRefresh = options?.forceRefresh ?? false;
 
     if (!apiKey) {
       const meta: SyncMeta = {
@@ -105,7 +161,7 @@ export class ApiFootballProvider implements MatchDataProvider {
     }
 
     const now = Date.now();
-    if (now - apiCache.lastFetchedAt < 45_000) {
+    if (!forceRefresh && now - apiCache.lastFetchedAt < 45_000) {
       return {
         fixtures: league.fixtures,
         meta: {
@@ -114,7 +170,8 @@ export class ApiFootballProvider implements MatchDataProvider {
           replayRunning: false,
           apiKeyConfigured: true,
           apiQuotaRemaining: apiCache.quotaRemaining,
-          message: "Caché activa (<45s) para cuidar tu cuota diaria de API-Football.",
+          message:
+            "Caché activa (<45s) para cuidar tu cuota diaria de API-Football.",
         },
       };
     }
@@ -133,29 +190,26 @@ export class ApiFootballProvider implements MatchDataProvider {
           replayRunning: false,
           apiKeyConfigured: true,
           apiQuotaRemaining: fixturesResp.remaining,
-          message: fixturesResp.error ?? "No se pudieron obtener partidos de API-Football.",
+          message:
+            fixturesResp.error ??
+            "No se pudieron obtener partidos de API-Football.",
         },
       };
     }
 
     apiCache.lastFetchedAt = now;
-    const byTeamPair = new Map<string, ApiFootballFixtureItem>();
-    for (const item of fixturesResp.data) {
-      const home = Object.values(TEAMS).find(
-        (t) => t.apiFootballTeamId === item.teams.home.id,
-      )?.code;
-      const away = Object.values(TEAMS).find(
-        (t) => t.apiFootballTeamId === item.teams.away.id,
-      )?.code;
-      if (home && away) {
-        byTeamPair.set(`${home}-${away}`, item);
-      }
-    }
+    const remoteItems = fixturesResp.data;
 
     const updatedFixtures: MatchFixture[] = [];
     for (const localFixture of league.fixtures) {
-      const remote = byTeamPair.get(`${localFixture.homeTeam}-${localFixture.awayTeam}`);
-      if (!remote || apiCache.frozenFixtures.has(localFixture.id)) {
+      const remote = selectMatchingRemoteFixture(localFixture, remoteItems);
+      const finalizedAt = apiCache.finalizedAtByFixture.get(localFixture.id);
+      const isFrozen =
+        !forceRefresh &&
+        finalizedAt !== undefined &&
+        now - finalizedAt > POST_MATCH_WINDOW_MS;
+
+      if (!remote || isFrozen) {
         updatedFixtures.push(localFixture);
         continue;
       }
@@ -179,7 +233,11 @@ export class ApiFootballProvider implements MatchDataProvider {
       );
 
       if (mapped.status === "finalizado") {
-        apiCache.frozenFixtures.add(localFixture.id);
+        if (!apiCache.finalizedAtByFixture.has(localFixture.id)) {
+          apiCache.finalizedAtByFixture.set(localFixture.id, now);
+        }
+      } else {
+        apiCache.finalizedAtByFixture.delete(localFixture.id);
       }
 
       updatedFixtures.push(mapped);

@@ -1,9 +1,12 @@
 "use client";
 
 import { Eye, UserPlus, Users, X } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { PLAYER_MAP, TEAMS } from "../data/copa-america";
-import { calculatePlayerMatchPoints, calculateSquadMetrics } from "../lib/fantasy-logic";
+import {
+  calculatePlayerMatchPoints,
+  calculateSquadMetrics,
+} from "../lib/fantasy-logic";
 import type { LeagueState, ManagerTeam, PlayerMatchStats } from "../types/fantasy";
 import { PlayerAvatar } from "./PlayerAvatar";
 
@@ -15,10 +18,13 @@ interface LeaderboardViewProps {
 }
 
 interface RankedManager {
+  rank: number;
+  isTied: boolean;
   manager: ManagerTeam;
   livePoints: number;
   netRoundPoints: number;
   totalPoints: number;
+  totalHits: number;
   captainName: string;
 }
 
@@ -28,10 +34,22 @@ export const LeaderboardView = memo(function LeaderboardView({
   liveStatsMap,
   onOpenLeagueModal,
 }: LeaderboardViewProps) {
-  const [inspectedManagerId, setInspectedManagerId] = useState<string | null>(null);
+  const [inspectedManagerId, setInspectedManagerId] = useState<string | null>(
+    null,
+  );
+  const [modalTab, setModalTab] = useState<"xi" | "history">("xi");
+
+  useEffect(() => {
+    if (!inspectedManagerId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setInspectedManagerId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectedManagerId]);
 
   const standings = useMemo<RankedManager[]>(() => {
-    return league.managers
+    const raw = league.managers
       .map((manager) => {
         const metrics = calculateSquadMetrics(
           manager.starterIds,
@@ -45,6 +63,9 @@ export const LeaderboardView = memo(function LeaderboardView({
         const livePoints = metrics.liveMatchdayPoints;
         const netRoundPoints = livePoints - manager.transferHitsPoints;
         const totalPoints = manager.totalBankedPoints + netRoundPoints;
+        const totalHits =
+          manager.history.reduce((sum, h) => sum + h.hitPoints, 0) +
+          manager.transferHitsPoints;
         const captainName = manager.captainId
           ? PLAYER_MAP.get(manager.captainId)?.shortName ?? "Sin elegir"
           : "Sin elegir";
@@ -54,14 +75,55 @@ export const LeaderboardView = memo(function LeaderboardView({
           livePoints,
           netRoundPoints,
           totalPoints,
+          totalHits,
           captainName,
         };
       })
-      .toSorted((a, b) => b.totalPoints - a.totalPoints || b.livePoints - a.livePoints);
+      .toSorted(
+        (a, b) =>
+          b.totalPoints - a.totalPoints ||
+          b.netRoundPoints - a.netRoundPoints ||
+          a.totalHits - b.totalHits,
+      );
+
+    return raw.map((entry, idx) => {
+      let rank = idx + 1;
+      let isTied = false;
+      if (idx > 0) {
+        const prev = raw[idx - 1];
+        if (
+          prev.totalPoints === entry.totalPoints &&
+          prev.netRoundPoints === entry.netRoundPoints &&
+          prev.totalHits === entry.totalHits
+        ) {
+          // Buscar el primer empatado
+          let firstIdx = idx - 1;
+          while (
+            firstIdx > 0 &&
+            raw[firstIdx - 1].totalPoints === entry.totalPoints &&
+            raw[firstIdx - 1].netRoundPoints === entry.netRoundPoints &&
+            raw[firstIdx - 1].totalHits === entry.totalHits
+          ) {
+            firstIdx -= 1;
+          }
+          rank = firstIdx + 1;
+          isTied = true;
+        }
+      }
+      if (!isTied && idx + 1 < raw.length) {
+        const next = raw[idx + 1];
+        if (
+          next.totalPoints === entry.totalPoints &&
+          next.netRoundPoints === entry.netRoundPoints &&
+          next.totalHits === entry.totalHits
+        ) {
+          isTied = true;
+        }
+      }
+      return { ...entry, rank, isTied };
+    });
   }, [league.managers, league.stage, league.allowOutsideBoxBonus, liveStatsMap]);
 
-  const activeRank =
-    standings.findIndex((entry) => entry.manager.id === activeManagerId) + 1;
   const activeEntry = standings.find(
     (entry) => entry.manager.id === activeManagerId,
   );
@@ -80,7 +142,7 @@ export const LeaderboardView = memo(function LeaderboardView({
           <p className="text-[13.5px] text-[var(--text-muted)]">
             Jornada {league.currentMatchday}
             {activeEntry
-              ? ` · Posición de ${activeEntry.manager.managerName}: #${activeRank} (${activeEntry.totalPoints} pts)`
+              ? ` · Posición de ${activeEntry.manager.managerName}: #${activeEntry.rank} (${activeEntry.totalPoints} pts)`
               : ""}
           </p>
         </div>
@@ -109,8 +171,7 @@ export const LeaderboardView = memo(function LeaderboardView({
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border-subtle)]">
-            {standings.map((entry, idx) => {
-              const rank = idx + 1;
+            {standings.map((entry) => {
               const isActive = entry.manager.id === activeManagerId;
               const chipLabel =
                 entry.manager.chips.activeChip === "wildcard"
@@ -129,7 +190,8 @@ export const LeaderboardView = memo(function LeaderboardView({
                   }
                 >
                   <td className="py-3 pl-2 pr-3 font-bold tabular-nums text-[var(--brand-navy)]">
-                    {rank}
+                    {entry.rank}
+                    {entry.isTied ? "=" : ""}
                   </td>
                   <td className="px-3 py-3">
                     <div className="flex items-center gap-2">
@@ -170,7 +232,10 @@ export const LeaderboardView = memo(function LeaderboardView({
                   <td className="py-3 pl-3 pr-2 text-right">
                     <button
                       type="button"
-                      onClick={() => setInspectedManagerId(entry.manager.id)}
+                      onClick={() => {
+                        setInspectedManagerId(entry.manager.id);
+                        setModalTab("xi");
+                      }}
                       className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-white px-2.5 py-1 text-[13px] font-semibold text-[var(--text-primary)] transition-[border-color] duration-150 ease-snappy hover:border-[var(--brand-navy)]"
                     >
                       <Eye className="h-3.5 w-3.5" />
@@ -184,7 +249,7 @@ export const LeaderboardView = memo(function LeaderboardView({
         </table>
       </div>
 
-      {/* Modal para inspeccionar equipo de un amigo */}
+      {/* Modal para inspeccionar equipo e historial de un amigo */}
       {inspectedManager ? (
         <div
           role="dialog"
@@ -220,76 +285,155 @@ export const LeaderboardView = memo(function LeaderboardView({
               </button>
             </div>
 
-            <div className="mt-4 space-y-4">
-              <div>
-                <h4 className="mb-2 text-[14px] font-bold text-[var(--text-primary)]">
-                  Titulares ({inspectedManager.starterIds.length}/11)
-                </h4>
-                <ul className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                  {inspectedManager.starterIds.map((id) => {
-                    const p = PLAYER_MAP.get(id);
-                    if (!p) return null;
-                    const team = TEAMS[p.teamCode];
-                    const isCap = inspectedManager.captainId === id;
-                    const raw = calculatePlayerMatchPoints(
-                      liveStatsMap[id],
-                      p.position,
-                      { allowOutsideBoxBonus: league.allowOutsideBoxBonus },
-                    ).total;
-                    const pts = isCap ? raw * 2 : raw;
-
-                    return (
-                      <li
-                        key={id}
-                        className="flex items-center justify-between py-2 text-[14px]"
-                      >
-                        <div className="flex items-center gap-2.5">
-                          <PlayerAvatar player={p} size="sm" />
-                          <span className="font-semibold text-[var(--text-primary)]">
-                            {p.name}
-                          </span>
-                          <span className="text-[13px] text-[var(--text-muted)]">
-                            {p.position} · {p.teamCode}
-                            {isCap ? " · Capitán x2" : ""}
-                          </span>
-                        </div>
-                        <span className="font-bold tabular-nums text-[var(--brand-navy)]">
-                          {pts} pts
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
-
-              <div>
-                <h4 className="mb-2 text-[14px] font-bold text-[var(--text-primary)]">
-                  Suplentes ({inspectedManager.benchIds.length}/4)
-                </h4>
-                <ul className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                  {inspectedManager.benchIds.map((id) => {
-                    const p = PLAYER_MAP.get(id);
-                    if (!p) return null;
-                    const pts = calculatePlayerMatchPoints(
-                      liveStatsMap[id],
-                      p.position,
-                      { allowOutsideBoxBonus: league.allowOutsideBoxBonus },
-                    ).total;
-                    return (
-                      <li
-                        key={id}
-                        className="flex items-center justify-between py-1.5 text-[13.5px] text-[var(--text-muted)]"
-                      >
-                        <span>
-                          {p.name} ({p.position} · {p.teamCode})
-                        </span>
-                        <span className="tabular-nums">{pts} pts</span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              </div>
+            <div className="mt-3 flex gap-2 border-b border-[var(--border-subtle)] pb-3">
+              <button
+                type="button"
+                onClick={() => setModalTab("xi")}
+                className={`rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
+                  modalTab === "xi"
+                    ? "bg-[var(--brand-navy)] text-white"
+                    : "bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                }`}
+              >
+                Plantel actual
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalTab("history")}
+                className={`rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
+                  modalTab === "history"
+                    ? "bg-[var(--brand-navy)] text-white"
+                    : "bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                }`}
+              >
+                Historial ({inspectedManager.history.length})
+              </button>
             </div>
+
+            {modalTab === "xi" ? (
+              <div className="mt-4 space-y-4">
+                <div>
+                  <h4 className="mb-2 text-[14px] font-bold text-[var(--text-primary)]">
+                    Titulares ({inspectedManager.starterIds.length}/11)
+                  </h4>
+                  <ul className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                    {inspectedManager.starterIds.map((id) => {
+                      const p = PLAYER_MAP.get(id);
+                      if (!p) return null;
+                      const team = TEAMS[p.teamCode];
+                      const isCap = inspectedManager.captainId === id;
+                      const isVice = inspectedManager.viceCaptainId === id;
+                      const rawData = calculatePlayerMatchPoints(
+                        liveStatsMap[id],
+                        p.position,
+                        { allowOutsideBoxBonus: league.allowOutsideBoxBonus },
+                      );
+                      const pts = isCap ? rawData.total * 2 : rawData.total;
+                      const summaryText = rawData.breakdown
+                        .map(
+                          (b) =>
+                            `${b.label} (${b.points > 0 ? `+${b.points}` : b.points})`,
+                        )
+                        .join(" · ");
+
+                      return (
+                        <li key={id} className="py-2 text-[14px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2.5">
+                              <PlayerAvatar player={p} size="sm" />
+                              <div>
+                                <p className="font-semibold text-[var(--text-primary)]">
+                                  {p.name}
+                                </p>
+                                <p className="text-[12.5px] text-[var(--text-muted)]">
+                                  {team?.flag} {p.position} · {p.teamCode}
+                                  {isCap ? " · Capitán x2" : ""}
+                                  {isVice ? " · Vicecapitán" : ""}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="shrink-0 font-bold tabular-nums text-[var(--brand-navy)]">
+                              {pts} pts
+                            </span>
+                          </div>
+                          {summaryText ? (
+                            <p className="mt-1 pl-11 text-[12px] text-[var(--text-muted)]">
+                              {summaryText}
+                            </p>
+                          ) : null}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+
+                <div>
+                  <h4 className="mb-2 text-[14px] font-bold text-[var(--text-primary)]">
+                    Suplentes ({inspectedManager.benchIds.length}/4)
+                  </h4>
+                  <ul className="divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                    {inspectedManager.benchIds.map((id) => {
+                      const p = PLAYER_MAP.get(id);
+                      if (!p) return null;
+                      const team = TEAMS[p.teamCode];
+                      const pts = calculatePlayerMatchPoints(
+                        liveStatsMap[id],
+                        p.position,
+                        { allowOutsideBoxBonus: league.allowOutsideBoxBonus },
+                      ).total;
+                      return (
+                        <li
+                          key={id}
+                          className="flex items-center justify-between py-1.5 text-[13.5px] text-[var(--text-muted)]"
+                        >
+                          <span>
+                            {team?.flag} {p.name} ({p.position} · {p.teamCode})
+                          </span>
+                          <span className="tabular-nums">{pts} pts</span>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-4">
+                {inspectedManager.history.length === 0 ? (
+                  <p className="py-6 text-center text-[13.5px] text-[var(--text-muted)]">
+                    Todavía no hay jornadas cerradas en el historial.
+                  </p>
+                ) : (
+                  <table className="w-full border-collapse text-left text-[13.5px]">
+                    <thead>
+                      <tr className="border-b border-[var(--border-subtle)] text-[12.5px] text-[var(--text-muted)]">
+                        <th className="py-2">Jornada</th>
+                        <th className="py-2 text-right">Brutos</th>
+                        <th className="py-2 text-right">Hits</th>
+                        <th className="py-2 text-right">Netos</th>
+                        <th className="py-2 text-right">Comodín</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)] tabular-nums">
+                      {inspectedManager.history.map((h) => (
+                        <tr key={h.matchday}>
+                          <td className="py-2 font-semibold">J{h.matchday}</td>
+                          <td className="py-2 text-right">{h.points}</td>
+                          <td className="py-2 text-right text-[var(--status-danger)]">
+                            {h.hitPoints > 0 ? `-${h.hitPoints}` : "0"}
+                          </td>
+                          <td className="py-2 text-right font-bold text-[var(--brand-navy)]">
+                            {h.netPoints} pts
+                          </td>
+                          <td className="py-2 text-right text-[var(--text-muted)]">
+                            {h.chipUsed ?? "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
           </div>
         </div>
       ) : null}

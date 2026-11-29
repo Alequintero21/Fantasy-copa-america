@@ -2,11 +2,14 @@
 
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
   Edit3,
   Radio,
   Repeat2,
+  SlidersHorizontal,
+  Trophy,
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import {
@@ -16,23 +19,22 @@ import {
   useState,
 } from "react";
 import {
+  FREE_TRANSFERS_BY_MATCHDAY,
   PLAYER_MAP,
   STAGE_LABELS,
   TEAMS,
 } from "../data/copa-america";
 import {
-  activateManagerChip,
   buildLivePlayerStatsMap,
   calculateSquadMetrics,
   hasMatchdayStarted,
-  swapStarterWithBench,
-  switchCaptain,
 } from "../lib/fantasy-logic";
 import type {
   ChipType,
   LeagueState,
   LiveMode,
-  ManagerTeam,
+  MatchStatus,
+  PlayerMatchStats,
   SyncMeta,
 } from "../types/fantasy";
 import { FixturesView } from "./FixturesView";
@@ -69,9 +71,14 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
     initialLeague.managers[0]?.id ?? "dt-1",
   );
   const [isEditingName, setIsEditingName] = useState(false);
+  const [teamNameDraft, setTeamNameDraft] = useState(
+    initialLeague.managers[0]?.teamName ?? "",
+  );
   const [showCommissioner, setShowCommissioner] = useState(false);
   const [showLeagueModal, setShowLeagueModal] = useState(false);
-  const [pinPromptTargetId, setPinPromptTargetId] = useState<string | null>(null);
+  const [pinPromptTargetId, setPinPromptTargetId] = useState<string | null>(
+    null,
+  );
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState(false);
   const [feedback, setFeedback] = useState<{
@@ -107,6 +114,23 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
   }, [activeManagerId]);
 
   useEffect(() => {
+    if (!feedback || feedback.type !== "info") return;
+    const timer = window.setTimeout(() => {
+      setFeedback((prev) => (prev === feedback ? null : prev));
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
+
+  useEffect(() => {
+    if (!pinPromptTargetId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPinPromptTargetId(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [pinPromptTargetId]);
+
+  useEffect(() => {
     let source: EventSource | null = null;
     try {
       source = new EventSource("/api/live/stream");
@@ -131,29 +155,41 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
     };
   }, []);
 
-  const persistLeague = useCallback(async (nextLeague: LeagueState) => {
-    setLeague(nextLeague);
-    try {
-      const res = await fetch("/api/league", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ league: nextLeague }),
-      });
-      if (res.ok) {
-        const payload = (await res.json()) as {
-          league: LeagueState;
-          meta: SyncMeta;
+  const runLeagueAction = useCallback(
+    async (
+      payload: Record<string, unknown>,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch("/api/league", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json()) as {
+          league?: LeagueState;
+          meta?: SyncMeta;
+          nextActiveManagerId?: string;
+          error?: string;
         };
-        setLeague(payload.league);
-        setSyncMeta(payload.meta);
+        if (!res.ok || !data.league) {
+          const msg = data.error ?? "No se pudo guardar el cambio.";
+          setFeedback({ type: "error", text: msg });
+          return { ok: false, error: msg };
+        }
+        setLeague(data.league);
+        if (data.meta) setSyncMeta(data.meta);
+        if (data.nextActiveManagerId) {
+          setActiveManagerId(data.nextActiveManagerId);
+        }
+        return { ok: true };
+      } catch {
+        const msg = "No se pudo sincronizar con el servidor local.";
+        setFeedback({ type: "error", text: msg });
+        return { ok: false, error: msg };
       }
-    } catch {
-      setFeedback({
-        type: "error",
-        text: "No se pudo sincronizar con el servidor local.",
-      });
-    }
-  }, []);
+    },
+    [],
+  );
 
   const activeManager = useMemo(
     () =>
@@ -161,6 +197,12 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
       league.managers[0],
     [league.managers, activeManagerId],
   );
+
+  useEffect(() => {
+    if (!isEditingName && activeManager) {
+      setTeamNameDraft(activeManager.teamName);
+    }
+  }, [activeManager, isEditingName]);
 
   const liveStatsMap = useMemo(
     () => buildLivePlayerStatsMap(league.fixtures),
@@ -197,27 +239,21 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
   const captainPlayer = activeManager.captainId
     ? PLAYER_MAP.get(activeManager.captainId) ?? null
     : null;
+  const viceCaptainPlayer = activeManager.viceCaptainId
+    ? PLAYER_MAP.get(activeManager.viceCaptainId) ?? null
+    : null;
 
-  const updateActiveManager = useCallback(
-    (updater: (current: ManagerTeam) => ManagerTeam) => {
-      setLeague((prev) => {
-        const nextLeague: LeagueState = {
-          ...prev,
-          managers: prev.managers.map((m) =>
-            m.id === activeManager.id ? updater(m) : m,
-          ),
-        };
-        void persistLeague(nextLeague);
-        return nextLeague;
-      });
-    },
-    [activeManager.id, persistLeague],
-  );
+  const championManager = useMemo(() => {
+    if (!league.tournamentCompleted) return null;
+    return league.managers.toSorted(
+      (a, b) => b.totalBankedPoints - a.totalBankedPoints,
+    )[0];
+  }, [league.tournamentCompleted, league.managers]);
 
   const handleSelectManager = (targetId: string) => {
     const target = league.managers.find((m) => m.id === targetId);
     if (!target) return;
-    if (target.pin && target.id !== activeManager.id) {
+    if (target.hasPin && target.id !== activeManager.id) {
       setPinPromptTargetId(target.id);
       setPinInput("");
       setPinError(false);
@@ -228,121 +264,163 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
     setIsSubsMode(false);
   };
 
-  const handleVerifyPin = (e: React.FormEvent) => {
+  const handleVerifyPin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const target = league.managers.find((m) => m.id === pinPromptTargetId);
-    if (!target) {
-      setPinPromptTargetId(null);
-      return;
-    }
-    if (target.pin === pinInput.trim()) {
-      setActiveManagerId(target.id);
-      setPinPromptTargetId(null);
-      setPinInput("");
-      setPinError(false);
-      setIsTransferOpen(false);
-      setIsSubsMode(false);
-    } else {
+    if (!pinPromptTargetId) return;
+    try {
+      const res = await fetch("/api/league", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "verify_pin",
+          managerId: pinPromptTargetId,
+          pin: pinInput.trim(),
+        }),
+      });
+      const data = (await res.json()) as { ok?: boolean };
+      if (data.ok) {
+        setActiveManagerId(pinPromptTargetId);
+        setPinPromptTargetId(null);
+        setPinInput("");
+        setPinError(false);
+        setIsTransferOpen(false);
+        setIsSubsMode(false);
+      } else {
+        setPinError(true);
+      }
+    } catch {
       setPinError(true);
     }
   };
 
-  const handleSelectCaptain = useCallback(
-    (playerId: string) => {
-      const res = switchCaptain(activeManager, playerId, league.fixtures);
-      if (!res.ok) {
-        setFeedback({
-          type: "error",
-          text: res.reason ?? "No se pudo cambiar el capitán.",
-        });
-        return;
-      }
-      void persistLeague({
-        ...league,
-        managers: league.managers.map((m) =>
-          m.id === activeManager.id ? res.manager : m,
-        ),
-      });
-      const p = PLAYER_MAP.get(playerId);
-      if (p) {
-        setFeedback({
-          type: "info",
-          text: `${p.name} designado como capitán (x2).`,
-        });
-      }
-    },
-    [activeManager, league, persistLeague],
-  );
-
-  const handleSwapPlayers = useCallback(
-    (starterId: string, benchId: string) => {
-      const res = swapStarterWithBench(
-        activeManager,
-        starterId,
-        benchId,
-        league.fixtures,
-      );
-      if (!res.ok) {
-        setFeedback({
-          type: "error",
-          text: res.reason ?? "No se pudo realizar la sustitución.",
-        });
-        return;
-      }
-      void persistLeague({
-        ...league,
-        managers: league.managers.map((m) =>
-          m.id === activeManager.id ? res.manager : m,
-        ),
-      });
-      const incoming = PLAYER_MAP.get(benchId);
-      setFeedback({
-        type: "info",
-        text: `Cambio aplicado: ingresó ${incoming?.shortName ?? "suplente"}. Formación ajustada a ${res.manager.formation}.`,
-      });
-    },
-    [activeManager, league, persistLeague],
-  );
-
-  const handleActivateChip = (chip: ChipType) => {
-    const res = activateManagerChip(activeManager, chip, league);
-    if (!res.ok) {
-      setFeedback({
-        type: "error",
-        text: res.reason ?? "No se pudo activar el comodín.",
-      });
+  const handleSaveTeamName = async () => {
+    setIsEditingName(false);
+    const clean = teamNameDraft.trim().slice(0, 28);
+    if (!clean || clean === activeManager.teamName) {
+      setTeamNameDraft(activeManager.teamName);
       return;
     }
-    void persistLeague({
-      ...league,
-      managers: league.managers.map((m) =>
-        m.id === activeManager.id ? res.manager : m,
-      ),
-    });
-    setFeedback({
-      type: "info",
-      text:
-        chip === "wildcard"
-          ? "Wildcard activado: cambios ilimitados gratis para esta jornada."
-          : "Limitless activado: presupuesto y cambios ilimitados por esta jornada.",
+    await runLeagueAction({
+      action: "rename_team",
+      managerId: activeManager.id,
+      teamName: clean,
     });
   };
 
-  const handleConfirmTransfers = useCallback(
-    (nextManager: ManagerTeam) => {
-      void persistLeague({
-        ...league,
-        managers: league.managers.map((m) =>
-          m.id === activeManager.id ? nextManager : m,
-        ),
+  const handleSelectCaptain = useCallback(
+    async (playerId: string) => {
+      const res = await runLeagueAction({
+        action: "switch_captain",
+        managerId: activeManager.id,
+        playerId,
       });
-      setIsTransferOpen(false);
-      setFeedback({
-        type: "info",
-        text: `Transferencias confirmadas. Formación actual: ${nextManager.formation}.`,
+      if (res.ok) {
+        const p = PLAYER_MAP.get(playerId);
+        if (p) {
+          setFeedback({
+            type: "info",
+            text: `${p.name} designado como capitán (x2).`,
+          });
+        }
+      }
+    },
+    [activeManager.id, runLeagueAction],
+  );
+
+  const handleSelectViceCaptain = useCallback(
+    async (playerId: string) => {
+      const res = await runLeagueAction({
+        action: "set_vice_captain",
+        managerId: activeManager.id,
+        playerId,
+      });
+      if (res.ok) {
+        const p = PLAYER_MAP.get(playerId);
+        if (p) {
+          setFeedback({
+            type: "info",
+            text: `${p.name} designado como vicecapitán.`,
+          });
+        }
+      }
+    },
+    [activeManager.id, runLeagueAction],
+  );
+
+  const handleSwapPlayers = useCallback(
+    async (starterId: string, benchId: string) => {
+      const res = await runLeagueAction({
+        action: "swap_players",
+        managerId: activeManager.id,
+        starterId,
+        benchId,
+      });
+      if (res.ok) {
+        const incoming = PLAYER_MAP.get(benchId);
+        setFeedback({
+          type: "info",
+          text: `Cambio aplicado: ingresó ${incoming?.shortName ?? "suplente"}.`,
+        });
+      }
+    },
+    [activeManager.id, runLeagueAction],
+  );
+
+  const handleReorderBench = useCallback(
+    async (fromIndex: number, toIndex: number) => {
+      await runLeagueAction({
+        action: "reorder_bench",
+        managerId: activeManager.id,
+        fromIndex,
+        toIndex,
       });
     },
-    [activeManager.id, league, persistLeague],
+    [activeManager.id, runLeagueAction],
+  );
+
+  const handleActivateChip = useCallback(
+    async (chip: ChipType) => {
+      const res = await runLeagueAction({
+        action: "activate_chip",
+        managerId: activeManager.id,
+        chip,
+      });
+      if (res.ok) {
+        setFeedback({
+          type: "info",
+          text:
+            chip === "wildcard"
+              ? "Wildcard activado: cambios ilimitados gratis para esta jornada."
+              : "Limitless activado: presupuesto y cambios ilimitados por esta jornada.",
+        });
+      }
+      return res.ok;
+    },
+    [activeManager.id, runLeagueAction],
+  );
+
+  const handleConfirmTransfers = useCallback(
+    async (payload: {
+      starterIds: string[];
+      benchIds: string[];
+      captainId: string | null;
+      viceCaptainId: string | null;
+    }) => {
+      const res = await runLeagueAction({
+        action: "commit_transfers",
+        managerId: activeManager.id,
+        ...payload,
+      });
+      if (res.ok) {
+        setIsTransferOpen(false);
+        setFeedback({
+          type: "info",
+          text: "Transferencias confirmadas y guardadas.",
+        });
+      }
+      return res.ok;
+    },
+    [activeManager.id, runLeagueAction],
   );
 
   const handleLiveAction = useCallback(
@@ -388,10 +466,13 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
       fixtureId: string;
       action: "set_motm" | "toggle_outside_box" | "manual_match_update";
       playerId?: string;
+      goalsOutsideBox?: number;
       homeScore?: number;
       awayScore?: number;
       minute?: number;
-      status?: "proximo" | "en_vivo" | "finalizado";
+      status?: MatchStatus;
+      wentToExtraTime?: boolean;
+      playerStatPatch?: Partial<PlayerMatchStats>;
     }) => {
       try {
         const res = await fetch("/api/live/override", {
@@ -423,13 +504,20 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
   const netRoundPoints =
     activeMetrics.liveMatchdayPoints - activeManager.transferHitsPoints;
   const totalOverallPoints =
-    activeManager.totalBankedPoints + netRoundPoints;
+    activeManager.totalBankedPoints +
+    (league.tournamentCompleted ? 0 : netRoundPoints);
+
+  const freeTransferRule = FREE_TRANSFERS_BY_MATCHDAY[league.currentMatchday];
+  const freeTransfersRemaining =
+    freeTransferRule === "unlimited" || activeManager.chips.activeChip !== null
+      ? "Ilimitados"
+      : `${Math.max(0, activeManager.freeTransfers - activeManager.transfersMadeThisRound)}`;
 
   return (
     <div className="flex min-h-screen flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Barra superior unica con 3 pestanas principales */}
       <header className="sticky top-0 z-30 bg-[var(--brand-navy)] text-white shadow-sm">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 sm:px-6">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 sm:px-6">
           <div className="flex items-center gap-2.5 py-3">
             <span className="h-6 w-1 rounded-full bg-[var(--accent-gold-strong)]" />
             <h1 className="font-display text-[26px] font-extrabold leading-none tracking-tight text-white">
@@ -472,7 +560,7 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
             })}
           </nav>
 
-          <div className="flex items-center gap-2.5 py-2.5">
+          <div className="flex items-center gap-2 py-2.5">
             <label className="flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[13px] text-white/80">
               <span>DT</span>
               <select
@@ -495,8 +583,13 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
 
             <button
               type="button"
-              onClick={() => setShowCommissioner(true)}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 text-[13px] font-semibold text-white transition-[background-color] duration-150 ease-snappy hover:bg-white/20"
+              onClick={() => {
+                setActiveTab("partidos");
+                setIsTransferOpen(false);
+                setIsSubsMode(false);
+              }}
+              title="Ver partidos en vivo"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[13px] font-semibold text-white transition-[background-color] duration-150 ease-snappy hover:bg-white/20"
             >
               <Radio
                 className={`h-3.5 w-3.5 ${
@@ -509,14 +602,47 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                 {liveMatchCount > 0 ? `${liveMatchCount} en vivo` : "En vivo"}
               </span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setShowCommissioner(true)}
+              title="Panel de Comisionado y fuente de datos"
+              aria-label="Abrir panel de Comisionado"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[13px] font-semibold text-white transition-[background-color] duration-150 ease-snappy hover:bg-white/20"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span className="hidden md:inline">Comisionado</span>
+            </button>
           </div>
         </div>
       </header>
 
       <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6">
+        {league.tournamentCompleted && championManager ? (
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--accent-gold)]/50 bg-[#fef7e6] px-4 py-3 text-[14px] text-[var(--text-primary)]">
+            <div className="flex items-center gap-2.5">
+              <Trophy className="h-5 w-5 shrink-0 text-[var(--accent-gold)]" />
+              <span>
+                <strong>Torneo Finalizado:</strong> Campeón{" "}
+                <strong>{championManager.teamName}</strong> (DT{" "}
+                {championManager.managerName}) con{" "}
+                <strong>{championManager.totalBankedPoints} pts</strong>.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("liga")}
+              className="font-bold text-[var(--brand-navy)] hover:underline"
+            >
+              Ver tabla final
+            </button>
+          </div>
+        ) : null}
+
         {feedback ? (
           <div
             role="status"
+            aria-live={feedback.type === "error" ? "assertive" : "polite"}
             className={`mb-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-[14px] ${
               feedback.type === "error"
                 ? "border-[var(--status-danger)]/35 bg-[#fdf2f2] text-[var(--status-danger)]"
@@ -555,7 +681,7 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
             />
           ) : (
             <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_320px]">
-              {/* Columna principal: cabecera de equipo + cancha + banco + botones Cambios / Transferencias */}
+              {/* Columna principal */}
               <div className="space-y-4">
                 <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
                   <div>
@@ -563,19 +689,16 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                       <form
                         onSubmit={(e) => {
                           e.preventDefault();
-                          setIsEditingName(false);
+                          void handleSaveTeamName();
                         }}
                       >
                         <input
                           type="text"
-                          value={activeManager.teamName}
+                          value={teamNameDraft}
                           onChange={(e) =>
-                            updateActiveManager((m) => ({
-                              ...m,
-                              teamName: e.target.value.slice(0, 28),
-                            }))
+                            setTeamNameDraft(e.target.value.slice(0, 28))
                           }
-                          onBlur={() => setIsEditingName(false)}
+                          onBlur={() => void handleSaveTeamName()}
                           maxLength={28}
                           autoFocus
                           aria-label="Nombre de tu equipo"
@@ -585,7 +708,10 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setIsEditingName(true)}
+                        onClick={() => {
+                          setTeamNameDraft(activeManager.teamName);
+                          setIsEditingName(true);
+                        }}
                         className="group flex items-center gap-2 text-left"
                         title="Editar nombre del equipo"
                       >
@@ -601,15 +727,20 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                     </p>
                   </div>
 
-                  {/* Resumen numerico plano (sin selector de formacion) */}
+                  {/* Resumen numerico */}
                   <div className="flex flex-wrap items-center gap-5 text-[13.5px] tabular-nums">
                     <div>
                       <span className="block text-[13px] text-[var(--text-muted)]">
                         Jornada {league.currentMatchday}
                       </span>
                       <span className="text-[18px] font-bold text-[var(--status-positive)]">
-                        {activeMetrics.liveMatchdayPoints} pts
+                        {netRoundPoints} pts
                       </span>
+                      {activeManager.transferHitsPoints > 0 ? (
+                        <span className="ml-1 text-[12.5px] font-semibold text-[var(--status-danger)]">
+                          (-{activeManager.transferHitsPoints} hit)
+                        </span>
+                      ) : null}
                     </div>
                     <div>
                       <span className="block text-[13px] text-[var(--text-muted)]">
@@ -621,13 +752,59 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                     </div>
                     <div>
                       <span className="block text-[13px] text-[var(--text-muted)]">
-                        Capitán
+                        Capitán / VC
                       </span>
-                      <span className="text-[15px] font-bold text-[var(--text-primary)]">
+                      <span className="text-[14.5px] font-bold text-[var(--text-primary)]">
                         {captainPlayer ? captainPlayer.shortName : "Sin elegir"}
+                        {viceCaptainPlayer
+                          ? ` / ${viceCaptainPlayer.shortName}`
+                          : ""}
                       </span>
                     </div>
                   </div>
+                </div>
+
+                {/* Franja informativa de estado del mercado y recursos */}
+                <div className="flex flex-wrap items-center gap-2 text-[12.5px] tabular-nums">
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 font-semibold ${
+                      league.tournamentCompleted
+                        ? "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                        : roundStarted
+                          ? "bg-[#fef7e6] text-[var(--status-warning)]"
+                          : "bg-[#eef6f1] text-[var(--status-positive)]"
+                    }`}
+                  >
+                    {league.tournamentCompleted
+                      ? "Torneo finalizado"
+                      : roundStarted
+                        ? "Mercado cerrado (jornada en juego)"
+                        : "Mercado abierto"}
+                  </span>
+                  <span className="rounded-full border border-[var(--border-subtle)] bg-white px-2.5 py-0.5 font-medium text-[var(--text-primary)]">
+                    Presupuesto libre:{" "}
+                    <strong>
+                      {activeManager.chips.activeChip === "limitless"
+                        ? "Ilimitado"
+                        : `${activeMetrics.remainingBudget.toFixed(1)}M`}
+                    </strong>
+                  </span>
+                  <span className="rounded-full border border-[var(--border-subtle)] bg-white px-2.5 py-0.5 font-medium text-[var(--text-primary)]">
+                    Cambios gratis: <strong>{freeTransfersRemaining}</strong>
+                  </span>
+                  {activeManager.chips.activeChip ? (
+                    <span className="rounded-full bg-[var(--brand-navy)] px-2.5 py-0.5 font-semibold text-white">
+                      {activeManager.chips.activeChip === "wildcard"
+                        ? "Wildcard activo"
+                        : "Limitless activo"}
+                    </span>
+                  ) : null}
+                  {activeManager.manualActionLockedAutosubs ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#fef7e6] px-2.5 py-0.5 font-semibold text-[var(--status-warning)]">
+                      <AlertTriangle className="h-3 w-3" />
+                      Autosubs desactivadas (cambio manual)
+                    </span>
+                  ) : null}
                 </div>
 
                 {isSubsMode ? (
@@ -653,15 +830,18 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                   liveStatsMap={liveStatsMap}
                   allowOutsideBoxBonus={league.allowOutsideBoxBonus}
                   onSelectCaptain={handleSelectCaptain}
+                  onSelectViceCaptain={handleSelectViceCaptain}
                   onSwapPlayers={handleSwapPlayers}
+                  onReorderBench={handleReorderBench}
                 />
 
-                {/* Dos botones debajo del banco iguales a la referencia: Cambios y Transferencias */}
+                {/* Botones debajo del banco */}
                 <div className="grid grid-cols-2 gap-3">
                   <button
                     type="button"
+                    disabled={Boolean(league.tournamentCompleted)}
                     onClick={() => setIsSubsMode((prev) => !prev)}
-                    className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-[14.5px] font-bold transition-[background-color,color,border-color] duration-150 ease-snappy ${
+                    className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-3 text-[14.5px] font-bold transition-[background-color,color,border-color,opacity] duration-150 ease-snappy disabled:cursor-not-allowed disabled:opacity-50 ${
                       isSubsMode
                         ? "bg-[var(--accent-gold-strong)] text-[var(--brand-navy)] shadow-sm"
                         : "bg-[var(--brand-navy)] text-white hover:bg-[var(--brand-navy-hover)]"
@@ -673,11 +853,15 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
 
                   <button
                     type="button"
-                    disabled={roundStarted}
+                    disabled={
+                      roundStarted || Boolean(league.tournamentCompleted)
+                    }
                     title={
-                      roundStarted
-                        ? "Las transferencias están cerradas mientras la jornada está en juego"
-                        : "Abrir pantalla de transferencias"
+                      league.tournamentCompleted
+                        ? "El torneo ya finalizó"
+                        : roundStarted
+                          ? "Las transferencias están cerradas mientras la jornada está en juego"
+                          : "Abrir pantalla de transferencias"
                     }
                     onClick={() => {
                       setIsSubsMode(false);
@@ -691,7 +875,7 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                 </div>
               </div>
 
-              {/* Panel derecho de Partidos (como en la captura de referencia) */}
+              {/* Panel derecho de Partidos */}
               <aside className="rounded-2xl border border-[var(--border-subtle)] bg-white p-4 shadow-sm">
                 <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
                   <div>
@@ -733,13 +917,18 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
                           className={`min-w-[54px] rounded-md px-1.5 py-0.5 text-center text-[13px] font-bold tabular-nums ${
                             fixture.status === "en_vivo"
                               ? "bg-[var(--status-positive)] text-white"
-                              : fixture.status === "finalizado"
-                                ? "bg-[var(--brand-navy)] text-white"
-                                : "bg-[var(--bg-canvas)] text-[var(--text-muted)]"
+                              : fixture.status === "suspendido"
+                                ? "bg-[var(--status-warning)] text-white"
+                                : fixture.status === "pospuesto"
+                                  ? "bg-slate-600 text-white"
+                                  : fixture.status === "finalizado"
+                                    ? "bg-[var(--brand-navy)] text-white"
+                                    : "bg-[var(--bg-canvas)] text-[var(--text-muted)]"
                           }`}
                         >
                           {fixture.status === "proximo"
-                            ? fixture.kickoffLabel.split("·")[1]?.trim() ?? "Próx."
+                            ? fixture.kickoffLabel.split("·")[1]?.trim() ??
+                              "Próx."
                             : `${fixture.homeScore}-${fixture.awayScore}`}
                         </span>
 
@@ -763,6 +952,7 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
           <FixturesView
             league={league}
             syncMeta={syncMeta}
+            activeManager={activeManager}
             onLiveAction={handleLiveAction}
             onOpenCommissioner={() => setShowCommissioner(true)}
           />
@@ -852,14 +1042,8 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
       {showLeagueModal ? (
         <LeagueModal
           league={league}
-          activeManagerId={activeManager.id}
           onClose={() => setShowLeagueModal(false)}
-          onSaveLeague={(nextLeague, nextActiveId) => {
-            void persistLeague(nextLeague);
-            if (nextActiveId) {
-              setActiveManagerId(nextActiveId);
-            }
-          }}
+          onLeagueAction={runLeagueAction}
         />
       ) : null}
     </div>

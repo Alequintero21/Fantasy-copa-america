@@ -11,13 +11,13 @@ export type FormationKey =
   | "5-3-2"
   | "5-4-1";
 
-export type PlayerStatus = "disponible" | "duda" | "lesionado";
+export type PlayerStatus = "disponible" | "duda" | "lesionado" | "suspendido";
 
 export type ChipType = "wildcard" | "limitless";
 
 export type LiveMode = "replay" | "api-football" | "manual";
 
-export type MatchStatus = "proximo" | "en_vivo" | "finalizado";
+export type MatchStatus = "proximo" | "en_vivo" | "suspendido" | "pospuesto" | "finalizado";
 
 export interface Team {
   code: string;
@@ -101,6 +101,9 @@ export interface MatchFixture {
   kickoffLabel: string;
   stadium: string;
   status: MatchStatus;
+  isThirdPlace?: boolean;
+  wentToExtraTime?: boolean;
+  penaltyShootout?: { home: number; away: number } | null;
   motmLockedByOverride?: boolean;
   events: MatchEvent[];
   playerStats: Record<string, PlayerMatchStats>;
@@ -133,11 +136,13 @@ export interface ManagerTeam {
   managerName: string;
   teamName: string;
   pin?: string;
+  hasPin?: boolean;
   accentColor: string;
   formation: FormationKey;
   starterIds: string[];
   benchIds: string[];
   captainId: string | null;
+  viceCaptainId?: string | null;
   freeTransfers: number;
   transfersMadeThisRound: number;
   transferHitsPoints: number;
@@ -157,6 +162,8 @@ export interface LeagueState {
   liveMode: LiveMode;
   allowOutsideBoxBonus: boolean;
   includeBots: boolean;
+  tournamentCompleted?: boolean;
+  includeThirdPlace?: boolean;
   managers: ManagerTeam[];
   fixtures: MatchFixture[];
   updatedAt: string;

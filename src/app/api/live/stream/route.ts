@@ -2,7 +2,10 @@ import {
   getSyncMeta,
   subscribeToLiveUpdates,
 } from "../../../../lib/live-data/sync-service";
-import { getLeagueState } from "../../../../lib/server/league-repo";
+import {
+  getLeagueState,
+  sanitizeLeagueForClient,
+} from "../../../../lib/server/league-repo";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -27,7 +30,7 @@ export async function GET(request: Request) {
 
       // Enviar snapshot inicial inmediatamente
       const initPayload = JSON.stringify({
-        league: initialLeague,
+        league: sanitizeLeagueForClient(initialLeague),
         meta: initialMeta,
       });
       send(`event: update\ndata: ${initPayload}\n\n`);

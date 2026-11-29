@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { TEAMS } from "../data/copa-america";
 import type { Player } from "../types/fantasy";
 import { JerseyIcon } from "./JerseyIcon";
@@ -15,7 +15,7 @@ interface PlayerAvatarProps {
 const SIZE_CLASSES: Record<NonNullable<PlayerAvatarProps["size"]>, string> = {
   sm: "h-9 w-9",
   bench: "h-10 w-10 sm:h-11 sm:w-11",
-  pitch: "h-11 w-11 sm:h-[52px] sm:w-[52px]",
+  pitch: "h-10 w-10 sm:h-[52px] sm:w-[52px]",
   lg: "h-16 w-16",
 };
 
@@ -25,7 +25,7 @@ const JERSEY_SIZE_CLASSES: Record<
 > = {
   sm: "h-8 w-8",
   bench: "h-9 w-9 sm:h-10 sm:w-10",
-  pitch: "h-10 w-10 sm:h-12 sm:w-12",
+  pitch: "h-9 w-9 sm:h-12 sm:w-12",
   lg: "h-14 w-14",
 };
 
@@ -35,11 +35,15 @@ export function PlayerAvatar({
   useFullPhoto = false,
   className = "",
 }: PlayerAvatarProps) {
-  const [failed, setFailed] = useState(false);
   const team = TEAMS[player.teamCode];
   const src = useFullPhoto
     ? player.photoUrl ?? player.avatarUrl
     : player.avatarUrl;
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -62,7 +66,7 @@ export function PlayerAvatar({
       <img
         src={src}
         alt={player.name}
-        loading="eager"
+        loading={size === "sm" ? "lazy" : "eager"}
         decoding="async"
         onError={() => setFailed(true)}
         className="h-full w-full object-cover object-top"

@@ -2,18 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createDefaultLeagueState, PLAYER_MAP } from "../../data/copa-america";
 import {
+  activateManagerChip,
   applyAutoSubstitutions,
+  autoCompleteSquad15,
+  buildNextMatchdayFixtures,
   calculatePlayerMatchPoints,
   calculateSquadMetrics,
   canAddPlayerToSquad,
   commitTransferDraft,
   evaluateTransferDraft,
   finalizeMatchday,
+  getActiveTeamCodes,
+  reorderBench,
   swapStarterWithBench,
   switchCaptain,
 } from "../fantasy-logic";
-import { mapApiFootballFixtureToMatchFixture } from "../live-data/mapper";
+import {
+  mapApiFootballFixtureToMatchFixture,
+  mapApiStatus,
+  resolveLocalPlayer,
+} from "../live-data/mapper";
 import { advanceReplayDaySlot, tickReplayLeague } from "../live-data/mock-replay";
+import { sanitizeLeagueForClient } from "../server/league-repo";
 import type { PlayerMatchStats } from "../../types/fantasy";
 
 test("EURO Fantasy scoring: forward goal outside box, assist, recoveries and MOTM", () => {
@@ -298,3 +308,317 @@ test("Transfer draft evaluates free transfers, -4 hits, budget and commits clean
   assert.equal(committed.manager.transferHitsPoints, 4);
   assert.equal(committed.manager.starterIds.includes("enner-valencia"), true);
 });
+
+test("Scoring edge cases: double yellow red is -3, post-red goals break clean sheet, outfield GK saves", () => {
+  const doubleYellowStats: PlayerMatchStats = {
+    playerId: "cristian-romero",
+    fixtureId: "j1-arg-can",
+    minutes: 70, // +2
+    goals: 0,
+    goalsOutsideBox: 0,
+    assists: 0,
+    cleanSheet: true, // blocked by goalsConcededAfterRed = 1 -> +0
+    saves: 0,
+    penaltiesSaved: 0,
+    penaltiesWon: 0,
+    penaltiesConceded: 0,
+    penaltiesMissed: 0,
+    ballRecoveries: 0,
+    goalsConceded: 0,
+    goalsConcededAfterRed: 1,
+    ownGoals: 0,
+    yellowCards: 2,
+    redCard: 1, // -3 total (not -5)
+    isMotm: false,
+  };
+  assert.equal(calculatePlayerMatchPoints(doubleYellowStats, "DEF").total, -1);
+
+  const outfieldKeeperStats: PlayerMatchStats = {
+    ...doubleYellowStats,
+    playerId: "julian-alvarez",
+    minutes: 90, // +2
+    cleanSheet: false,
+    goalsConcededAfterRed: 0,
+    yellowCards: 0,
+    redCard: 0,
+    saves: 3, // +1
+    penaltiesSaved: 1, // +5
+  };
+  assert.equal(calculatePlayerMatchPoints(outfieldKeeperStats, "DEL").total, 8);
+});
+
+test("Chip guards prevent Limitless + Wildcard stack and Wildcard on unlimited rounds", () => {
+  const league1 = createDefaultLeagueState(); // J1 = unlimited
+  const wcOnJ1 = activateManagerChip(league1.managers[0], "wildcard", league1);
+  assert.equal(wcOnJ1.ok, false);
+
+  const league2 = {
+    ...league1,
+    currentMatchday: 2,
+    fixtures: buildNextMatchdayFixtures(2),
+  };
+  const lim = activateManagerChip(league2.managers[0], "limitless", league2);
+  assert.equal(lim.ok, true);
+  const stackedWc = activateManagerChip(lim.manager, "wildcard", league2);
+  assert.equal(stackedWc.ok, false);
+});
+
+test("Transfer rollover from J1->J2 grants 2 (not 3), J2->J3 rolls over +1, J6 completes tournament idempotently", () => {
+  const j1 = createDefaultLeagueState();
+  const afterJ1 = finalizeMatchday(j1);
+  assert.equal(afterJ1.currentMatchday, 2);
+  assert.equal(afterJ1.managers[0].freeTransfers, 2);
+
+  // J2 with 0 transfers rolls over 1 -> J3 gets 2 + 1 = 3
+  const afterJ2 = finalizeMatchday(afterJ1);
+  assert.equal(afterJ2.currentMatchday, 3);
+  assert.equal(afterJ2.managers[0].freeTransfers, 3);
+
+  // J6 finalization marks tournamentCompleted and stays idempotent
+  const j6 = {
+    ...afterJ2,
+    currentMatchday: 6,
+    stage: "final" as const,
+    fixtures: buildNextMatchdayFixtures(6, true),
+  };
+  assert.equal(j6.fixtures.length, 2); // 3er puesto + Final
+  const completed = finalizeMatchday(j6);
+  assert.equal(completed.tournamentCompleted, true);
+  assert.equal(completed.currentMatchday, 6);
+  const historyLen = completed.managers[0].history.length;
+  const banked = completed.managers[0].totalBankedPoints;
+
+  const repeated = finalizeMatchday(completed);
+  assert.equal(repeated.managers[0].history.length, historyLen);
+  assert.equal(repeated.managers[0].totalBankedPoints, banked);
+});
+
+test("Mid-round guards block red-carded captain switch and eliminated team swaps", () => {
+  let league = createDefaultLeagueState();
+  // Tick once so Day 1 is en_vivo and Enner Valencia gets red at min 22 (on tick 2: min 30)
+  league = tickReplayLeague(league);
+  league = tickReplayLeague(league);
+  league = advanceReplayDaySlot(league);
+
+  const mgrWithRedCap = {
+    ...league.managers[0],
+    starterIds: [
+      ...league.managers[0].starterIds.slice(0, 10),
+      "enner-valencia",
+    ],
+    captainId: "enner-valencia",
+  };
+  const blockedRedCap = switchCaptain(
+    mgrWithRedCap,
+    "federico-valverde",
+    league.fixtures,
+  );
+  assert.equal(blockedRedCap.ok, false);
+
+  // In J6 (ARG vs COL, CAN vs URU), a bench player from PER is eliminated
+  const j6League = {
+    ...createDefaultLeagueState(),
+    currentMatchday: 6,
+    stage: "final" as const,
+    fixtures: buildNextMatchdayFixtures(6, true).map((f) =>
+      f.id === "j6-third" ? { ...f, status: "finalizado" as const, minute: 90 } : f,
+    ),
+  };
+  const mgrWithElimBench = {
+    ...j6League.managers[0],
+    benchIds: [
+      j6League.managers[0].benchIds[0],
+      "wilder-cartagena", // PER - eliminated in J6
+      j6League.managers[0].benchIds[2],
+      j6League.managers[0].benchIds[3],
+    ],
+  };
+  const blockedElimSwap = swapStarterWithBench(
+    mgrWithElimBench,
+    "yangel-herrera",
+    "wilder-cartagena",
+    j6League.fixtures,
+  );
+  assert.equal(blockedElimSwap.ok, false);
+});
+
+test("Autosubs preserve booked 0-min starter, inherit vice-captain x2, and respect bench reorder", () => {
+  const league = createDefaultLeagueState();
+  const dt = league.managers[0]; // cap: lionel-messi, vice: james-rodriguez
+  const fixtureArg = league.fixtures[0];
+  const fixtureCol = league.fixtures[6];
+  const fixturePar = league.fixtures[6];
+
+  const modifiedFixtures = league.fixtures.map((f) => {
+    if (f.id === fixtureArg.id) {
+      return {
+        ...f,
+        status: "finalizado" as const,
+        playerStats: {
+          "lionel-messi": {
+            playerId: "lionel-messi",
+            fixtureId: f.id,
+            minutes: 0,
+            goals: 0,
+            goalsOutsideBox: 0,
+            assists: 0,
+            cleanSheet: false,
+            saves: 0,
+            penaltiesSaved: 0,
+            penaltiesWon: 0,
+            penaltiesConceded: 0,
+            penaltiesMissed: 0,
+            ballRecoveries: 0,
+            goalsConceded: 0,
+            goalsConcededAfterRed: 0,
+            ownGoals: 0,
+            yellowCards: 0,
+            redCard: 0,
+            isMotm: false,
+          },
+          "cristian-romero": {
+            playerId: "cristian-romero",
+            fixtureId: f.id,
+            minutes: 0, // 0 min pero amarilla desde el banco -> NO debe salir
+            goals: 0,
+            goalsOutsideBox: 0,
+            assists: 0,
+            cleanSheet: false,
+            saves: 0,
+            penaltiesSaved: 0,
+            penaltiesWon: 0,
+            penaltiesConceded: 0,
+            penaltiesMissed: 0,
+            ballRecoveries: 0,
+            goalsConceded: 0,
+            goalsConcededAfterRed: 0,
+            ownGoals: 0,
+            yellowCards: 1,
+            redCard: 0,
+            isMotm: false,
+          },
+        },
+      };
+    }
+    if (f.id === fixtureCol.id || f.id === fixturePar.id) {
+      return {
+        ...f,
+        status: "finalizado" as const,
+        playerStats: {
+          "james-rodriguez": {
+            playerId: "james-rodriguez",
+            fixtureId: f.id,
+            minutes: 90,
+            goals: 1,
+            goalsOutsideBox: 0,
+            assists: 0,
+            cleanSheet: false,
+            saves: 0,
+            penaltiesSaved: 0,
+            penaltiesWon: 0,
+            penaltiesConceded: 0,
+            penaltiesMissed: 0,
+            ballRecoveries: 0,
+            goalsConceded: 0,
+            goalsConcededAfterRed: 0,
+            ownGoals: 0,
+            yellowCards: 0,
+            redCard: 0,
+            isMotm: false,
+          },
+          "omar-alderete": {
+            playerId: "omar-alderete",
+            fixtureId: f.id,
+            minutes: 90,
+            goals: 0,
+            goalsOutsideBox: 0,
+            assists: 0,
+            cleanSheet: false,
+            saves: 0,
+            penaltiesSaved: 0,
+            penaltiesWon: 0,
+            penaltiesConceded: 0,
+            penaltiesMissed: 0,
+            ballRecoveries: 0,
+            goalsConceded: 0,
+            goalsConcededAfterRed: 0,
+            ownGoals: 0,
+            yellowCards: 0,
+            redCard: 0,
+            isMotm: false,
+          },
+        },
+      };
+    }
+    return f;
+  });
+
+  // Reorder bench indices 1 <-> 2 before matchday starts
+  const reordered = reorderBench(dt, 1, 2, league.fixtures);
+  assert.equal(reordered.ok, true);
+  assert.equal(reordered.manager.benchIds[1], dt.benchIds[2]);
+
+  const afterAuto = applyAutoSubstitutions(dt, modifiedFixtures);
+  assert.equal(afterAuto.captainId, "james-rodriguez");
+  assert.equal(afterAuto.starterIds.includes("cristian-romero"), true);
+});
+
+test("API-Football mapper: avoids surname collision, maps SUSP/PST, ignores shootout events", () => {
+  // Surname collision: Nahuel Molina exists, Lautaro/Lisandro/Emiliano Martinez exist
+  assert.equal(
+    resolveLocalPlayer(undefined, "Martinez", "ARG"),
+    undefined,
+  );
+  assert.equal(
+    resolveLocalPlayer(undefined, "N. Molina", "ARG")?.id,
+    "nahuel-molina",
+  );
+  assert.equal(mapApiStatus("SUSP"), "suspendido");
+  assert.equal(mapApiStatus("PST"), "pospuesto");
+
+  const baseFixture = buildNextMatchdayFixtures(6, false)[0]; // ARG vs COL
+  const mapped = mapApiFootballFixtureToMatchFixture(
+    {
+      fixture: { id: 777, status: { short: "PEN", elapsed: 120 } },
+      teams: {
+        home: { id: 26, name: "Argentina" },
+        away: { id: 8, name: "Colombia" },
+      },
+      goals: { home: 0, away: 0 },
+    },
+    [
+      {
+        time: { elapsed: 120 },
+        team: { id: 26, name: "Argentina" },
+        player: { id: 154, name: "Lionel Messi" },
+        type: "Goal",
+        detail: "Penalty",
+        comments: "Penalty Shootout",
+      },
+    ],
+    [],
+    baseFixture,
+  );
+  assert.equal(mapped.wentToExtraTime, true);
+  assert.equal(mapped.events.length, 0);
+});
+
+test("Final stage (2 teams) can mathematically auto-complete 15/15 squad and PINs are sanitized", () => {
+  const finalOnly = buildNextMatchdayFixtures(6, false); // solo ARG vs COL
+  const active = getActiveTeamCodes(finalOnly);
+  const completed = autoCompleteSquad15([], "4-3-3", "final", null, active);
+  assert.equal(completed.starterIds.length, 11);
+  assert.equal(completed.benchIds.length, 4);
+  assert.equal(completed.incompleteReason, undefined);
+  for (const id of [...completed.starterIds, ...completed.benchIds]) {
+    const p = PLAYER_MAP.get(id)!;
+    assert.equal(active.has(p.teamCode), true);
+  }
+
+  const league = createDefaultLeagueState();
+  league.managers[0].pin = "1234";
+  const sanitized = sanitizeLeagueForClient(league);
+  assert.equal(sanitized.managers[0].pin, undefined);
+  assert.equal(sanitized.managers[0].hasPin, true);
+});
+
