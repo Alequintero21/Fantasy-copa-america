@@ -1,0 +1,23 @@
+# Dependencias
+node_modules/
+/.pnp
+.pnp.*
+.yarn/*
+
+# Producción y build
+/.next/
+/out/
+/build
+
+# Variables de entorno locales
+.env*
+!.env.example
+
+# Estado local de la liga
+/data/league-state.json
+
+# Archivos del sistema y TypeScript
+.DS_Store
+*.pem
+*.tsbuildinfo
+next-env.d.ts
