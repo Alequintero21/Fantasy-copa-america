@@ -183,3 +183,33 @@ export interface SyncMeta {
   apiQuotaRemaining: number | null;
   message: string;
 }
+
+export type DomesticFormSource = "sofascore" | "api-football" | "referencia";
+
+export type DomesticFormLabel =
+  | "Élite"
+  | "En racha"
+  | "Sólida"
+  | "Regular"
+  | "Baja"
+  | "Sin datos";
+
+export interface DomesticMatchRating {
+  opponent: string;
+  rating: number;
+  result?: "G" | "E" | "P";
+}
+
+export interface DomesticFormData {
+  playerId: string;
+  clubName: string;
+  leagueName: string;
+  seasonRating: number;
+  recentAvgRating: number;
+  stars: number; // 0..5 en pasos de 0.5
+  label: DomesticFormLabel;
+  lastMatches: DomesticMatchRating[];
+  source: DomesticFormSource;
+  sourceUrl?: string;
+  updatedAt: string;
+}

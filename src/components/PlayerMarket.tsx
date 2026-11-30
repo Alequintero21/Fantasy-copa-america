@@ -15,6 +15,7 @@ import {
   normalizeSearchText,
   type SquadMetrics,
 } from "../lib/fantasy-logic";
+import { getBaselineDomesticForm } from "../lib/domestic-form";
 import type {
   ChipType,
   MatchFixture,
@@ -22,6 +23,7 @@ import type {
   Position,
   TournamentStage,
 } from "../types/fantasy";
+import { DomesticFormStars } from "./DomesticFormStars";
 import { PlayerAvatar } from "./PlayerAvatar";
 
 type SortOption = "form" | "baseline" | "price-desc" | "price-asc";
@@ -93,6 +95,7 @@ const PlayerMarketRow = memo(function PlayerMarketRow({
 }: PlayerRowProps) {
   const team = TEAMS[player.teamCode];
   const statusInfo = STATUS_DOT[player.status];
+  const domestic = getBaselineDomesticForm(player.id);
 
   return (
     <tr
@@ -117,6 +120,9 @@ const PlayerMarketRow = memo(function PlayerMarketRow({
                 {player.position}
               </span>
               <span>{team?.name ?? player.teamCode}</span>
+              <span className="text-[12px] text-[var(--text-muted)]">
+                · {domestic.clubName}
+              </span>
               {player.status !== "disponible" ? (
                 <span className={`inline-flex items-center gap-1 ${statusInfo.text}`}>
                   <span className={`h-1.5 w-1.5 rounded-full ${statusInfo.dot}`} />
@@ -132,8 +138,16 @@ const PlayerMarketRow = memo(function PlayerMarketRow({
           </div>
         </div>
       </td>
-      <td className="px-2 py-2.5 text-right text-[13.5px] font-medium tabular-nums text-[var(--text-muted)]">
-        {player.form.toFixed(1)}
+      <td
+        className="px-2 py-2.5 text-right"
+        title={`${domestic.clubName} (${domestic.leagueName}) · ${domestic.recentAvgRating.toFixed(2)}/10 · ${domestic.label}`}
+      >
+        <div className="inline-flex flex-col items-end">
+          <DomesticFormStars stars={domestic.stars} size="sm" />
+          <span className="mt-0.5 text-[12px] font-semibold tabular-nums text-[var(--text-muted)]">
+            {domestic.recentAvgRating.toFixed(1)}
+          </span>
+        </div>
       </td>
       <td className="px-2 py-2.5 text-right text-[14px] font-bold tabular-nums text-[var(--text-primary)]">
         {player.price.toFixed(1)}M
@@ -236,7 +250,9 @@ export const PlayerMarket = memo(function PlayerMarket({
         if (sortBy === "baseline") {
           return b.baselinePoints - a.baselinePoints || b.form - a.form;
         }
-        return b.form - a.form || b.baselinePoints - a.baselinePoints;
+        const aDom = getBaselineDomesticForm(a.id).recentAvgRating;
+        const bDom = getBaselineDomesticForm(b.id).recentAvgRating;
+        return bDom - aDom || b.form - a.form || b.baselinePoints - a.baselinePoints;
       });
   }, [
     players,
@@ -384,10 +400,15 @@ export const PlayerMarket = memo(function PlayerMarket({
           </div>
         ) : (
           <table className="w-full border-collapse text-left">
-            <thead className="sticky top-0 z-10 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[13px] font-semibold text-[var(--text-muted)]">
+            <thead className="sticky top-0 z-20 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[13px] font-semibold text-[var(--text-muted)]">
               <tr>
                 <th className="py-2 pl-3 pr-2">Jugador</th>
-                <th className="px-2 py-2 text-right">Forma</th>
+                <th
+                  className="px-2 py-2 text-right"
+                  title="Forma doméstica (0 a 5 estrellas · escala Sofascore)"
+                >
+                  Forma doméstica
+                </th>
                 <th className="px-2 py-2 text-right">Precio</th>
                 <th className="py-2 pl-2 pr-3 text-right">Acción</th>
               </tr>

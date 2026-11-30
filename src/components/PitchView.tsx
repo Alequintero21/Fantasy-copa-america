@@ -4,11 +4,8 @@ import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
-  Crown,
   ListFilter,
   Plus,
-  Repeat2,
-  ShieldAlert,
   X,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
@@ -16,11 +13,9 @@ import {
   FORMATIONS,
   PLAYER_MAP,
   POSITION_LABELS,
-  TEAMS,
 } from "../data/copa-america";
 import {
   calculatePlayerMatchPoints,
-  evaluateCaptainSwitch,
   evaluateSwapEligibility,
   getActiveTeamCodes,
   getTeamFixtureMap,
@@ -34,6 +29,7 @@ import type {
   Position,
 } from "../types/fantasy";
 import { PlayerAvatar } from "./PlayerAvatar";
+import { PlayerDetailModal } from "./PlayerDetailModal";
 
 export type PitchBadgeMode = "rival" | "fecha" | "puntos" | "precio";
 
@@ -296,52 +292,6 @@ export const PitchView = memo(function PitchView({
   const selectedPlayer = selectedPlayerId
     ? PLAYER_MAP.get(selectedPlayerId) ?? null
     : null;
-  const selectedIsStarter = selectedPlayerId
-    ? manager.starterIds.includes(selectedPlayerId)
-    : false;
-
-  const selectedStats = selectedPlayerId
-    ? liveStatsMap[selectedPlayerId]
-    : undefined;
-  const selectedPointsData = selectedPlayer
-    ? calculatePlayerMatchPoints(selectedStats, selectedPlayer.position, {
-        allowOutsideBoxBonus,
-      })
-    : { total: 0, breakdown: [] };
-
-  const selectedCaptainCheck =
-    selectedPlayer && selectedIsStarter
-      ? evaluateCaptainSwitch(manager, selectedPlayer.id, fixtures)
-      : {
-          ok: false,
-          isMidMatchday: false,
-          reason: "Solo un titular puede ser capitán",
-        };
-
-  const modalSwapTargets = useMemo(() => {
-    if (!selectedPlayer) return [];
-    const poolIds = selectedIsStarter ? manager.benchIds : manager.starterIds;
-    return poolIds
-      .map((candidateId) => {
-        const candidate = PLAYER_MAP.get(candidateId);
-        if (!candidate) return null;
-        const starterId = selectedIsStarter ? selectedPlayer.id : candidateId;
-        const benchId = selectedIsStarter ? candidateId : selectedPlayer.id;
-        const check = evaluateSwapEligibility(
-          manager,
-          starterId,
-          benchId,
-          fixtures,
-        );
-        return {
-          candidate,
-          starterId,
-          benchId,
-          ...check,
-        };
-      })
-      .filter((item): item is NonNullable<typeof item> => Boolean(item));
-  }, [selectedPlayer, selectedIsStarter, manager, fixtures]);
 
   const activeFormationLimits = FORMATIONS[manager.formation];
   const firstBenchIsGk =
@@ -750,168 +700,18 @@ export const PitchView = memo(function PitchView({
 
       {/* Modal detalle jugador (solo en Mi Equipo fuera de modo Cambios) */}
       {selectedPlayer ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Opciones de ${selectedPlayer.name}`}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 backdrop-blur-[2px] sm:items-center sm:p-4"
-          onClick={() => setSelectedPlayerId(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-t-2xl border border-[var(--border-subtle)] bg-white p-5 text-[var(--text-primary)] shadow-2xl sm:rounded-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-start justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-              <div className="flex items-center gap-3">
-                <PlayerAvatar player={selectedPlayer} size="lg" useFullPhoto />
-                <div>
-                  <h3 className="font-display text-2xl font-bold leading-tight text-[var(--text-primary)]">
-                    {selectedPlayer.name}
-                  </h3>
-                  <p className="text-[13.5px] text-[var(--text-muted)] tabular-nums">
-                    {TEAMS[selectedPlayer.teamCode]?.flag}{" "}
-                    {TEAMS[selectedPlayer.teamCode]?.name} ·{" "}
-                    {POSITION_LABELS[selectedPlayer.position]} ·{" "}
-                    {selectedPlayer.price.toFixed(1)}M
-                  </p>
-                  {selectedPlayer.status !== "disponible" ? (
-                    <p className="mt-0.5 text-[12.5px] font-semibold text-[var(--status-warning)]">
-                      Estado: {selectedPlayer.status.toUpperCase()}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedPlayerId(null)}
-                aria-label="Cerrar panel de jugador"
-                className="rounded-lg p-1.5 text-[var(--text-muted)] transition-[background-color,color] duration-150 ease-snappy hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="mt-4">
-              <div className="flex items-center justify-between text-[15px] font-semibold">
-                <span>Puntos de jornada</span>
-                <span className="tabular-nums text-[var(--brand-navy)]">
-                  {selectedPlayer.id === manager.captainId
-                    ? `${selectedPointsData.total * 2} pts (${selectedPointsData.total} x2)`
-                    : `${selectedPointsData.total} pts`}
-                </span>
-              </div>
-
-              {selectedPointsData.breakdown.length > 0 ? (
-                <ul className="mt-2 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
-                  {selectedPointsData.breakdown.map((item) => (
-                    <li
-                      key={item.label}
-                      className="flex items-center justify-between py-1.5 text-[13.5px]"
-                    >
-                      <span className="text-[var(--text-muted)]">{item.label}</span>
-                      <span
-                        className={`font-semibold tabular-nums ${
-                          item.points >= 0
-                            ? "text-[var(--status-positive)]"
-                            : "text-[var(--status-danger)]"
-                        }`}
-                      >
-                        {item.points > 0 ? `+${item.points}` : item.points}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="mt-1.5 text-[13.5px] text-[var(--text-muted)]">
-                  Sin minutos registrados todavía en esta jornada.
-                </p>
-              )}
-            </div>
-
-            {roundStarted && !manager.manualActionLockedAutosubs ? (
-              <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--status-warning)]/35 bg-[#fef7e6] px-3 py-2 text-[12.5px] text-[var(--status-warning)]">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>
-                  Aviso: realizar un cambio de capitán o una sustitución manual durante la jornada desactiva las sustituciones automáticas.
-                </span>
-              </div>
-            ) : null}
-
-            <div className="mt-4 space-y-3">
-              {selectedIsStarter && onSelectCaptain ? (
-                <button
-                  type="button"
-                  disabled={!selectedCaptainCheck.ok}
-                  onClick={() => {
-                    onSelectCaptain(selectedPlayer.id);
-                    setSelectedPlayerId(null);
-                  }}
-                  title={selectedCaptainCheck.reason}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand-navy)] px-4 py-2.5 text-[14px] font-bold text-white transition-[background-color,opacity] duration-150 ease-snappy hover:bg-[var(--brand-navy-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <Crown className="h-4 w-4 text-[var(--accent-gold-strong)]" />
-                  {selectedPlayer.id === manager.captainId
-                    ? "Capitán actual (x2)"
-                    : selectedCaptainCheck.ok
-                      ? "Designar como Capitán (x2)"
-                      : selectedCaptainCheck.reason}
-                </button>
-              ) : null}
-
-              {selectedIsStarter &&
-              !roundStarted &&
-              onSelectViceCaptain &&
-              selectedPlayer.id !== manager.captainId ? (
-                <button
-                  type="button"
-                  disabled={selectedPlayer.id === manager.viceCaptainId}
-                  onClick={() => {
-                    onSelectViceCaptain(selectedPlayer.id);
-                    setSelectedPlayerId(null);
-                  }}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-2 text-[13.5px] font-semibold text-[var(--brand-navy)] hover:border-[var(--brand-navy)] disabled:opacity-55"
-                >
-                  <ShieldAlert className="h-4 w-4" />
-                  {selectedPlayer.id === manager.viceCaptainId
-                    ? "Vicecapitán actual"
-                    : "Designar como Vicecapitán (hereda x2)"}
-                </button>
-              ) : null}
-
-              {onSwapPlayers ? (
-                <div>
-                  <p className="mb-1.5 flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--text-primary)]">
-                    <Repeat2 className="h-4 w-4 text-[var(--brand-navy)]" />
-                    {selectedIsStarter
-                      ? "Sustituir por un suplente"
-                      : "Ingresar por un titular"}
-                  </p>
-                  <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
-                    {modalSwapTargets.map((target) => (
-                      <button
-                        key={target.candidate.id}
-                        type="button"
-                        disabled={!target.ok}
-                        onClick={() => {
-                          onSwapPlayers(target.starterId, target.benchId);
-                          setSelectedPlayerId(null);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-left text-[13.5px] transition-[border-color,background-color] duration-150 ease-snappy hover:border-[var(--brand-navy)] disabled:cursor-not-allowed disabled:opacity-45"
-                      >
-                        <span className="font-semibold text-[var(--text-primary)]">
-                          {target.candidate.shortName} ({target.candidate.position})
-                        </span>
-                        <span className="text-[13px] text-[var(--text-muted)]">
-                          {target.ok ? target.nextFormation : target.reason}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
+        <PlayerDetailModal
+          player={selectedPlayer}
+          manager={manager}
+          fixtures={fixtures}
+          liveStatsMap={liveStatsMap}
+          allowOutsideBoxBonus={allowOutsideBoxBonus}
+          roundStarted={roundStarted}
+          onClose={() => setSelectedPlayerId(null)}
+          onSelectCaptain={onSelectCaptain}
+          onSelectViceCaptain={onSelectViceCaptain}
+          onSwapPlayers={onSwapPlayers}
+        />
       ) : null}
     </section>
   );

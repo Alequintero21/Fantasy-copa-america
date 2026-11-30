@@ -10,6 +10,7 @@ import {
   Repeat2,
   SlidersHorizontal,
   Trophy,
+  UserPlus,
 } from "lucide-react";
 import dynamic from "next/dynamic";
 import {
@@ -31,6 +32,7 @@ import {
 } from "../lib/fantasy-logic";
 import type {
   ChipType,
+  FormationKey,
   LeagueState,
   LiveMode,
   MatchStatus,
@@ -49,6 +51,11 @@ const CommissionerModal = dynamic(
 
 const LeagueModal = dynamic(
   () => import("./LeagueModal").then((m) => m.LeagueModal),
+  { ssr: false },
+);
+
+const OnboardingFlow = dynamic(
+  () => import("./OnboardingFlow").then((m) => m.OnboardingFlow),
   { ssr: false },
 );
 
@@ -76,6 +83,10 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
   );
   const [showCommissioner, setShowCommissioner] = useState(false);
   const [showLeagueModal, setShowLeagueModal] = useState(false);
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
+  const [onboardingCompleted, setOnboardingCompleted] = useState(true);
+  const [showOnboarding, setShowOnboarding] = useState(false);
+  const [onboardingFirstVisit, setOnboardingFirstVisit] = useState(false);
   const [pinPromptTargetId, setPinPromptTargetId] = useState<string | null>(
     null,
   );
@@ -89,29 +100,48 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as { activeManagerId?: string };
+      if (!raw) {
+        setOnboardingCompleted(false);
+        setOnboardingFirstVisit(true);
+        setShowOnboarding(true);
+        setPrefsHydrated(true);
+        return;
+      }
+      const parsed = JSON.parse(raw) as {
+        activeManagerId?: string;
+        onboardingCompleted?: boolean;
+      };
       if (
         parsed.activeManagerId &&
         initialLeague.managers.some((m) => m.id === parsed.activeManagerId)
       ) {
         setActiveManagerId(parsed.activeManagerId);
       }
+      if (parsed.onboardingCompleted) {
+        setOnboardingCompleted(true);
+      } else {
+        setOnboardingCompleted(false);
+        setOnboardingFirstVisit(true);
+        setShowOnboarding(true);
+      }
     } catch {
       // Ignorar errores de almacenamiento privado
+    } finally {
+      setPrefsHydrated(true);
     }
   }, [initialLeague.managers]);
 
   useEffect(() => {
+    if (!prefsHydrated) return;
     try {
       window.localStorage.setItem(
         PREFS_STORAGE_KEY,
-        JSON.stringify({ activeManagerId }),
+        JSON.stringify({ activeManagerId, onboardingCompleted }),
       );
     } catch {
       // Ignorar errores de cuota
     }
-  }, [activeManagerId]);
+  }, [activeManagerId, onboardingCompleted, prefsHydrated]);
 
   useEffect(() => {
     if (!feedback || feedback.type !== "info") return;
@@ -498,6 +528,94 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
     [],
   );
 
+  const handleOnboardingNewManager = useCallback(
+    async (payload: {
+      managerName: string;
+      teamName: string;
+      accentColor: string;
+      pin?: string;
+      formation: FormationKey;
+      starterIds: string[];
+      benchIds: string[];
+      captainId: string | null;
+      viceCaptainId: string | null;
+      openTransfersAfter: boolean;
+    }): Promise<{ ok: boolean; error?: string }> => {
+      const res = await runLeagueAction({
+        action: "add_manager",
+        managerName: payload.managerName,
+        teamName: payload.teamName,
+        accentColor: payload.accentColor,
+        pin: payload.pin,
+        formation: payload.formation,
+        starterIds: payload.starterIds,
+        benchIds: payload.benchIds,
+        captainId: payload.captainId,
+        viceCaptainId: payload.viceCaptainId,
+      });
+
+      if (!res.ok) return res;
+
+      setOnboardingCompleted(true);
+      setShowOnboarding(false);
+      setActiveTab("equipo");
+      setIsSubsMode(false);
+      setIsTransferOpen(payload.openTransfersAfter && !roundStarted);
+      setFeedback({
+        type: "info",
+        text: `¡Bienvenido, ${payload.managerName}! ${payload.teamName} ya está en la cancha.`,
+      });
+      return { ok: true };
+    },
+    [roundStarted, runLeagueAction],
+  );
+
+  const handleOnboardingExistingManager = useCallback(
+    async (
+      managerId: string,
+      pin?: string,
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const target = league.managers.find((m) => m.id === managerId);
+      if (!target) {
+        return { ok: false, error: "DT no encontrado." };
+      }
+
+      if (target.hasPin) {
+        try {
+          const res = await fetch("/api/league", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "verify_pin",
+              managerId,
+              pin: (pin ?? "").trim(),
+            }),
+          });
+          const data = (await res.json()) as { ok?: boolean };
+          if (!data.ok) {
+            return { ok: false, error: "PIN incorrecto." };
+          }
+        } catch {
+          return { ok: false, error: "No se pudo verificar el PIN." };
+        }
+      }
+
+      setActiveManagerId(managerId);
+      setOnboardingCompleted(true);
+      setShowOnboarding(false);
+      setActiveTab("equipo");
+      setIsTransferOpen(false);
+      setIsSubsMode(false);
+      return { ok: true };
+    },
+    [league.managers],
+  );
+
+  const handleSkipOnboarding = useCallback(() => {
+    setOnboardingCompleted(true);
+    setShowOnboarding(false);
+  }, []);
+
   const liveMatchCount = league.fixtures.filter(
     (f) => f.status === "en_vivo",
   ).length;
@@ -612,6 +730,20 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               <span className="hidden md:inline">Comisionado</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOnboardingFirstVisit(false);
+                setShowOnboarding(true);
+              }}
+              title="Nuevo DT / Guía inicial"
+              aria-label="Crear nuevo DT o ver guía inicial"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-2.5 py-1.5 text-[13px] font-semibold text-white transition-[background-color] duration-150 ease-snappy hover:bg-white/20"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">Nuevo DT</span>
             </button>
           </div>
         </div>
@@ -1044,6 +1176,17 @@ export function FantasyApp({ initialLeague, initialMeta }: FantasyAppProps) {
           league={league}
           onClose={() => setShowLeagueModal(false)}
           onLeagueAction={runLeagueAction}
+        />
+      ) : null}
+
+      {showOnboarding ? (
+        <OnboardingFlow
+          league={league}
+          roundStarted={roundStarted}
+          isFirstVisit={onboardingFirstVisit}
+          onCompleteNewManager={handleOnboardingNewManager}
+          onSelectExistingManager={handleOnboardingExistingManager}
+          onSkip={handleSkipOnboarding}
         />
       ) : null}
     </div>

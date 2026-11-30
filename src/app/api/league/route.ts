@@ -1,16 +1,25 @@
-import { FREE_TRANSFERS_BY_MATCHDAY } from "../../../data/copa-america";
+import {
+  FREE_TRANSFERS_BY_MATCHDAY,
+  MAX_PER_TEAM_BY_STAGE,
+  PLAYER_MAP,
+  SQUAD_POSITION_LIMITS,
+  SQUAD_SIZE,
+} from "../../../data/copa-america";
 import {
   activateManagerChip,
   autoCompleteSquad15,
   buildNextMatchdayFixtures,
+  calculateSquadMetrics,
   commitTransferDraft,
   getActiveTeamCodes,
   hasMatchdayStarted,
+  inferValidFormation,
   reorderBench,
   setViceCaptain,
   swapStarterWithBench,
   switchCaptain,
 } from "../../../lib/fantasy-logic";
+import { BUDGET_BY_STAGE } from "../../../lib/pricing";
 import {
   broadcastLeagueSnapshot,
   getSyncMeta,
@@ -21,7 +30,12 @@ import {
   mutateLeagueState,
   sanitizeLeagueForClient,
 } from "../../../lib/server/league-repo";
-import type { ChipType, LeagueState, ManagerTeam } from "../../../types/fantasy";
+import type {
+  ChipType,
+  FormationKey,
+  LeagueState,
+  ManagerTeam,
+} from "../../../types/fantasy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -72,6 +86,12 @@ type LeagueActionBody =
       managerName: string;
       teamName: string;
       pin?: string;
+      accentColor?: string;
+      formation?: FormationKey;
+      starterIds?: string[];
+      benchIds?: string[];
+      captainId?: string | null;
+      viceCaptainId?: string | null;
     }
   | { action: "remove_manager"; managerId: string; pin?: string }
   | { action: "import_league"; league: LeagueState };
@@ -177,14 +197,113 @@ export async function POST(request: Request) {
           throw new ActionError("Completa el nombre del DT y del equipo.");
         }
 
-        const activeTeams = getActiveTeamCodes(current.fixtures);
-        const completed = autoCompleteSquad15(
-          [],
-          "4-3-3",
-          current.stage,
-          null,
-          activeTeams,
-        );
+        const resolvedAccent =
+          typeof body.accentColor === "string" &&
+          /^#[0-9a-fA-F]{6}$/.test(body.accentColor)
+            ? body.accentColor
+            : ACCENT_PALETTE[current.managers.length % ACCENT_PALETTE.length];
+
+        let squadFormation: FormationKey;
+        let squadStarterIds: string[];
+        let squadBenchIds: string[];
+        let squadCaptainId: string | null;
+        let squadViceCaptainId: string | null;
+
+        if (
+          Array.isArray(body.starterIds) &&
+          Array.isArray(body.benchIds) &&
+          (body.starterIds.length > 0 || body.benchIds.length > 0)
+        ) {
+          if (body.starterIds.length !== 11 || body.benchIds.length !== 4) {
+            throw new ActionError(
+              "El plantel inicial debe tener 11 titulares y 4 suplentes.",
+            );
+          }
+
+          const allIds = [...body.starterIds, ...body.benchIds];
+          const uniqueIds = new Set(allIds);
+          if (
+            uniqueIds.size !== SQUAD_SIZE ||
+            allIds.some((pid) => !PLAYER_MAP.has(pid))
+          ) {
+            throw new ActionError(
+              "El plantel contiene jugadores repetidos o inválidos.",
+            );
+          }
+
+          const validFormation = inferValidFormation(body.starterIds);
+          if (!validFormation) {
+            throw new ActionError(
+              "Los 11 titulares deben formar un esquema válido (1 POR, mín. 3 DEF, 2 MED, 1 DEL).",
+            );
+          }
+
+          const metrics = calculateSquadMetrics(
+            body.starterIds,
+            body.benchIds,
+            null,
+            {},
+            current.stage,
+            null,
+            current.allowOutsideBoxBonus,
+          );
+
+          if (
+            metrics.countByPosition.POR !== SQUAD_POSITION_LIMITS.POR ||
+            metrics.countByPosition.DEF !== SQUAD_POSITION_LIMITS.DEF ||
+            metrics.countByPosition.MED !== SQUAD_POSITION_LIMITS.MED ||
+            metrics.countByPosition.DEL !== SQUAD_POSITION_LIMITS.DEL
+          ) {
+            throw new ActionError(
+              "El plantel debe mantener 2 POR, 5 DEF, 5 MED y 3 DEL.",
+            );
+          }
+
+          if (metrics.remainingBudget < -1e-6) {
+            throw new ActionError(
+              `El plantel supera el presupuesto máximo de ${BUDGET_BY_STAGE[current.stage].toFixed(1)}M.`,
+            );
+          }
+
+          const maxPerTeam = MAX_PER_TEAM_BY_STAGE[current.stage];
+          const overCap = Object.entries(metrics.countByTeam).find(
+            ([, count]) => count > maxPerTeam,
+          );
+          if (overCap) {
+            throw new ActionError(
+              `Máximo ${maxPerTeam} jugadores de ${overCap[0]} en esta fase.`,
+            );
+          }
+
+          squadFormation = validFormation;
+          squadStarterIds = [...body.starterIds];
+          squadBenchIds = [...body.benchIds];
+          squadCaptainId =
+            body.captainId && squadStarterIds.includes(body.captainId)
+              ? body.captainId
+              : squadStarterIds[0] ?? null;
+          squadViceCaptainId =
+            body.viceCaptainId &&
+            body.viceCaptainId !== squadCaptainId &&
+            squadStarterIds.includes(body.viceCaptainId)
+              ? body.viceCaptainId
+              : squadStarterIds.find((pid) => pid !== squadCaptainId) ?? null;
+        } else {
+          const activeTeams = getActiveTeamCodes(current.fixtures);
+          const completed = autoCompleteSquad15(
+            [],
+            "4-3-3",
+            current.stage,
+            null,
+            activeTeams,
+          );
+          squadFormation = completed.formation;
+          squadStarterIds = completed.starterIds;
+          squadBenchIds = completed.benchIds;
+          squadCaptainId = completed.captainId;
+          squadViceCaptainId = completed.viceCaptainId;
+        }
+
         const rule = FREE_TRANSFERS_BY_MATCHDAY[current.currentMatchday] ?? 2;
         const initialFreeTransfers = rule === "unlimited" ? 99 : rule;
         const cleanPin = body.pin?.replace(/\D/g, "").slice(0, 4);
@@ -195,13 +314,12 @@ export async function POST(request: Request) {
           managerName: cleanManager,
           teamName: cleanTeam,
           pin: cleanPin || undefined,
-          accentColor:
-            ACCENT_PALETTE[current.managers.length % ACCENT_PALETTE.length],
-          formation: completed.formation,
-          starterIds: completed.starterIds,
-          benchIds: completed.benchIds,
-          captainId: completed.captainId,
-          viceCaptainId: completed.viceCaptainId,
+          accentColor: resolvedAccent,
+          formation: squadFormation,
+          starterIds: squadStarterIds,
+          benchIds: squadBenchIds,
+          captainId: squadCaptainId,
+          viceCaptainId: squadViceCaptainId,
           freeTransfers: initialFreeTransfers,
           transfersMadeThisRound: 0,
           transferHitsPoints: 0,

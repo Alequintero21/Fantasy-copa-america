@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createDefaultLeagueState, PLAYER_MAP } from "../../data/copa-america";
+import {
+  createDefaultLeagueState,
+  PLAYER_MAP,
+  PLAYERS,
+} from "../../data/copa-america";
+import { DOMESTIC_CLUBS } from "../../data/domestic-clubs";
+import {
+  getBaselineDomesticForm,
+  getDomesticFormLabel,
+  ratingToDomesticStars,
+} from "../domestic-form";
 import {
   activateManagerChip,
   applyAutoSubstitutions,
@@ -13,6 +23,7 @@ import {
   evaluateTransferDraft,
   finalizeMatchday,
   getActiveTeamCodes,
+  inferValidFormation,
   reorderBench,
   swapStarterWithBench,
   switchCaptain,
@@ -620,5 +631,78 @@ test("Final stage (2 teams) can mathematically auto-complete 15/15 squad and PIN
   const sanitized = sanitizeLeagueForClient(league);
   assert.equal(sanitized.managers[0].pin, undefined);
   assert.equal(sanitized.managers[0].hasPin, true);
+});
+
+test("Onboarding squad generation with marquee star and 4-4-2 obeys budget, formation and team caps", () => {
+  const league = createDefaultLeagueState();
+  const activeTeamCodes = getActiveTeamCodes(league.fixtures);
+  const completed = autoCompleteSquad15(
+    ["lionel-messi"],
+    "4-4-2",
+    "grupos",
+    null,
+    activeTeamCodes,
+  );
+
+  assert.equal(completed.starterIds.length, 11);
+  assert.equal(completed.benchIds.length, 4);
+  assert.equal(completed.formation, "4-4-2");
+  assert.equal(inferValidFormation(completed.starterIds), "4-4-2");
+  assert.equal(
+    [...completed.starterIds, ...completed.benchIds].includes("lionel-messi"),
+    true,
+  );
+
+  const metrics = calculateSquadMetrics(
+    completed.starterIds,
+    completed.benchIds,
+    completed.captainId,
+    {},
+    "grupos",
+    null,
+  );
+  assert.equal(metrics.squadIdSet.size, 15);
+  assert.ok(metrics.totalCost <= 100.0);
+  assert.equal(metrics.countByPosition.POR, 2);
+  assert.equal(metrics.countByPosition.DEF, 5);
+  assert.equal(metrics.countByPosition.MED, 5);
+  assert.equal(metrics.countByPosition.DEL, 3);
+  for (const count of Object.values(metrics.countByTeam)) {
+    assert.ok(count <= 3);
+  }
+});
+
+test("Domestic form star calibration, tier labels and full roster coverage", () => {
+  assert.equal(ratingToDomesticStars(null), 0);
+  assert.equal(ratingToDomesticStars(undefined), 0);
+  assert.equal(ratingToDomesticStars(0), 0);
+  assert.equal(ratingToDomesticStars(5.5), 0);
+  assert.equal(ratingToDomesticStars(6.0), 1);
+  assert.equal(ratingToDomesticStars(7.0), 3);
+  assert.equal(ratingToDomesticStars(7.5), 4);
+  assert.equal(ratingToDomesticStars(8.0), 5);
+  assert.equal(ratingToDomesticStars(9.2), 5);
+
+  assert.equal(getDomesticFormLabel(5.0), "Élite");
+  assert.equal(getDomesticFormLabel(4.0), "En racha");
+  assert.equal(getDomesticFormLabel(3.0), "Sólida");
+  assert.equal(getDomesticFormLabel(2.0), "Regular");
+  assert.equal(getDomesticFormLabel(1.0), "Baja");
+  assert.equal(getDomesticFormLabel(0), "Sin datos");
+
+  for (const player of PLAYERS) {
+    assert.ok(
+      DOMESTIC_CLUBS[player.id],
+      `Missing domestic club seed for ${player.id}`,
+    );
+    const data = getBaselineDomesticForm(player.id);
+    assert.equal(data.playerId, player.id);
+    assert.ok(data.clubName.length > 0);
+    assert.ok(data.leagueName.length > 0);
+    assert.ok(data.stars >= 0 && data.stars <= 5);
+    assert.equal((data.stars * 2) % 1, 0);
+    assert.equal(data.lastMatches.length, 5);
+    assert.ok(data.recentAvgRating >= 5.5 && data.recentAvgRating <= 9.5);
+  }
 });
 
